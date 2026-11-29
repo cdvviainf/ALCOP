@@ -1,3 +1,4 @@
+import { encolarPush } from '../../alertas/push/push.queue.js'
 import type { CalidadImagen } from '@prisma/client'
 import { env } from '../../../config/env.js'
 import { prisma } from '../../../lib/prisma.js'
@@ -182,6 +183,7 @@ export const registrosService = {
       if (rf.estado === 'CERRADO') throw new ConflictError('El registro ya está cerrado.')
       await registrosRepository.cerrar(rf.id, diaAUtc(input.fechaRevision), usuarioId, tx)
     })
+    encolarPush({ tipo: 'registro-cerrado', area: 'PREVENCION', formularioProgramadoId: fpId, actorId: usuarioId })
     return this.obtener(fpId)
   },
 

@@ -2,6 +2,7 @@
 
 > Estado: **v0.1 borrador (12-11-2026)** — se levanta el stand by de la Etapa 2 (Christian, 12-11-2026, con OK del cliente a la Etapa 1; quedan pendientes ajustes de Dashboard y PDF en la web).
 > **Avance (27-11-2026):** implementadas las pantallas de terreno §5.1–5.6 — menú inferior (Inicio · Técnica · Prevención, según permisos), Visitas Técnica/Prevención (crear, agregar registros con fotos de cámara/galería, quitar, finalizar), Registros Técnica (aplicar formulario) y Prevención (agendados), llenado con todos los tipos de respuesta (incluida "Unidad (Lote)"), fotos por pregunta y cierre; "Mi agenda" abre el registro. Pendiente: §5.7 PDF y push. Notas técnicas: las fotos se suben con `XMLHttpRequest` (el `fetch` de Expo SDK 58 no acepta `{uri,name,type}` en FormData) y se muestran descargándolas con el cliente autenticado (en Android `<Image>` no envía el header `Cookie`).
+> **Avance (29-11-2026):** notificaciones push implementadas (§7 y eventos de §10). Pendiente: §5.7 PDF y las credenciales de push (Firebase/FCM para Android, APNs para iOS) para probar en dispositivos reales.
 > Alcance comercial: `alcop-esquema.html` §04, §09 (Gantt Fase 2) y §11 — 63 UF, 15 días hábiles.
 
 ## 1. Propósito
@@ -57,7 +58,12 @@ Visibilidad por **función del perfil** (mismo mapa de `GET /api/usuarios/me`) y
 ## 7. Cambios en la API
 
 - `auth.ts`: plugin `expo()` de `@better-auth/expo` y el esquema de la app (`alcop://`) en `trustedOrigins`.
-- **Push**: nueva tabla `DispositivoPush` (`usuarioId`, `token` único, `plataforma`, auditoría) y endpoints `POST/DELETE /api/usuarios/me/dispositivos`. El envío se hace desde un servicio `push` usando la API de Expo.
+- **Push** (implementado 29-11-2026, `src/modules/alertas/push/`):
+  - Tabla `DispositivoPush` (`usuarioId`, `token` único, `plataforma` ANDROID/IOS, auditoría, soft delete). Endpoints `POST /api/usuarios/me/dispositivos` `{ token, plataforma }` (alta o reactivación; si el token lo tenía otro usuario, pasa al de la sesión) y `DELETE /api/usuarios/me/dispositivos` `{ token }` (al cerrar sesión). Solo se aceptan `ExponentPushToken[…]`.
+  - Envío por Expo Push Service (`push.expo.ts`, lotes de 100). Los tokens que Expo informa como `DeviceNotRegistered` se dan de baja.
+  - Cola BullMQ `push`: los services **encolan** el aviso al finalizar una visita o cerrar un registro (nunca hacen fallar la operación; 3 reintentos). El recordatorio diario es un job repetible (`PUSH_RECORDATORIO_CRON`, por defecto `0 8 * * *`, hora de Chile).
+  - Variables: `PUSH_ENABLED` (por defecto `true`), `EXPO_ACCESS_TOKEN` (opcional, solo con "Enhanced push security" de Expo), `PUSH_RECORDATORIO_CRON`.
+  - App: `src/lib/push.ts` — registra el token al entrar a la zona autenticada, lo da de baja al salir (antes del `signOut`), muestra el banner con la app abierta, refresca los datos al llegar un aviso y al tocarlo navega a `data.url`. En Expo Go no hay push remotas: se prueba con el APK de EAS.
 - **Pendiente:** validar el acceso a la obra en las escrituras con `obraId` (visitas, registros, programación) — ya registrado en `nucleo-compartido.md §6`; en la app pasa a ser relevante porque es otro cliente.
 
 ## 8. Estados
@@ -72,7 +78,8 @@ Sin estados nuevos: la app usa los de la API (visita `EN_CURSO`/`FINALIZADA`, re
 
 ## 10. Pendientes
 
-- [ ] **Eventos de push** (qué notifica y a quién). Propuesta: (a) formulario agendado a tu nombre — aviso el día anterior y el mismo día; (b) registro atrasado; (c) a los titulares de la obra al finalizar una visita o cerrar un registro (mismo criterio que las alertas por correo, `alertas.md` pendiente).
+- [x] **Eventos de push** (29-11-2026, se adoptó la propuesta): (a)+(b) **un** recordatorio diario por usuario (08:00) con sus formularios agendados para hoy y mañana y los registros de Prevención atrasados — mismo criterio y permisos que "Mi agenda" (acceso a la obra + PREV/TEC_REGISTROS o _PROGRAMACION). En Técnica se avisa el día en que empieza la ventana y el día en que vence, y nunca como atrasada. (c) A los titulares de la obra (`ObraTitular`) cuando se finaliza una visita o se cierra un registro, excepto a quien lo hizo; al tocar el aviso se abre esa visita o ese registro.
+- [ ] **Credenciales de push**: Firebase de ALCOP (o VIAIN) con las apps `cl.alcop.terreno` y `cl.alcop.terreno.qa` → `google-services.json` como variable de archivo `GOOGLE_SERVICES_JSON` en EAS + clave FCM V1 subida con `eas credentials`; para iOS, la clave APNs la genera EAS con la cuenta Apple Developer.
 - [ ] Cuentas de Google Play Console / Apple Developer de ALCOP (nombre del publicador, bundle id; propuesta `cl.alcop.terreno`).
 - [ ] Nombre visible de la app e ícono (propuesta: "ALCOP Terreno", logo de la web).
 - [ ] Análisis IA en la app (cuando exista en la API).

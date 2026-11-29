@@ -225,7 +225,7 @@ alcop-web/
 | `tecnica.md` | Pendiente de spec | VisitaTecnica, HitoEtapa (nidos/puntales), AnalisisIA |
 | `reportes.md` | Pendiente de spec | Reporte (PDF generado), vínculo a Formulario/Visita/Hallazgo/AnalisisIA |
 | `alertas.md` | Pendiente de spec | Notificación por obra (Administrador, Jefe de Terreno, Prevencionista) |
-| `app-movil.md` | **v0.1 borrador (12-11-2026)** — Etapa 2 activa | DispositivoPush (push); pantallas de terreno sobre la API existente |
+| `app-movil.md` | **v0.1 (12-11-2026)** — Etapa 2 activa; pantallas de terreno (27-11) y push (29-11) implementadas | DispositivoPush (push, cola BullMQ `push` + recordatorio diario); pantallas de terreno sobre la API existente |
 
 > Cada spec sigue el formato canónico de 10 secciones usado en FAS: Propósito, Actores, Glosario, Modelo de Datos, Flujos, Reglas, Validaciones, Estados, Integraciones, Pendientes.
 

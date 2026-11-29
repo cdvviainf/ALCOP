@@ -134,6 +134,7 @@ model Usuario {
   visitas                  VisitaTecnica[]
   visitasPrevencion        VisitaPrevencion[]
   programacionesPrevencion ProgramacionPrevencion[]
+  dispositivosPush         DispositivoPush[]
   creadoEn                 DateTime                 @default(now())
   creadoPor                String?
   eliminadoEn              DateTime?
@@ -802,4 +803,28 @@ model Configuracion {
   id    Int    @id @default(autoincrement())
   clave String @unique
   valor String
+}
+
+// ─── Notificaciones push (Docs/app-movil.md §7) ─────────────────────────────
+// Dispositivo de la app móvil registrado para push (ExpoPushToken). El token es
+// único: si el teléfono cambia de usuario, se reasigna al último que inició sesión.
+// Soft delete al cerrar sesión o cuando Expo informa DeviceNotRegistered.
+enum PlataformaPush {
+  ANDROID
+  IOS
+}
+
+model DispositivoPush {
+  id            Int            @id @default(autoincrement())
+  usuarioId     String
+  usuario       Usuario        @relation(fields: [usuarioId], references: [id])
+  token         String         @unique
+  plataforma    PlataformaPush
+  creadoEn      DateTime       @default(now())
+  creadoPor     String?
+  actualizadoEn DateTime?      @updatedAt
+  eliminadoEn   DateTime?
+  eliminadoPor  String?
+
+  @@index([usuarioId])
 }

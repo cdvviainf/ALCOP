@@ -90,6 +90,7 @@ app.all('/api/auth/*', forwardToBetterAuth)
 // Rutas
 await app.register(import('./modules/health/health.routes.js'))
 await app.register(import('./modules/usuarios/usuarios.routes.js'), { prefix: '/api/usuarios' })
+await app.register(import('./modules/alertas/push/push.routes.js'), { prefix: '/api/usuarios' })
 await app.register(import('./modules/nucleo/obras/obras.routes.js'), { prefix: '/api/nucleo' })
 await app.register(import('./modules/nucleo/dashboard/dashboard.routes.js'), { prefix: '/api/nucleo' })
 await app.register(import('./modules/nucleo/areas/areas.routes.js'), { prefix: '/api/nucleo' })
@@ -129,6 +130,18 @@ await app.register(import('./modules/tecnica/etapas-nido/etapas-nido.routes.js')
 })
 await app.register(import('./modules/tecnica/visitas/visitas.routes.js'), { prefix: '/api/tecnica' })
 await app.register(import('./modules/tecnica/registros/registros.routes.js'), { prefix: '/api/tecnica' })
+
+// Notificaciones push (worker BullMQ + recordatorio diario). Si Redis no responde,
+// la API arranca igual: solo se pierden los avisos (se registra el error).
+const { iniciarPush, detenerPush } = await import('./modules/alertas/push/push.queue.js')
+try {
+  await iniciarPush()
+} catch (err) {
+  app.log.error({ err }, 'push: no se pudo iniciar el worker')
+}
+app.addHook('onClose', async () => {
+  await detenerPush()
+})
 
 try {
   await app.listen({ port: env.PORT, host: '0.0.0.0' })

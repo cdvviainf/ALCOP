@@ -1,3 +1,4 @@
+import { encolarPush } from '../../alertas/push/push.queue.js'
 import { Prisma, type CalidadImagen } from '@prisma/client'
 import { env } from '../../../config/env.js'
 import { prisma } from '../../../lib/prisma.js'
@@ -150,6 +151,7 @@ export const registrosTecnicaService = {
       }
       await repo.cerrar(id, new Date(`${input.fechaRevision}T00:00:00.000Z`), usuarioId, tx)
     })
+    encolarPush({ tipo: 'registro-cerrado', area: 'TECNICA', respuestaId: id, actorId: usuarioId })
     return this.obtener(id)
   },
 

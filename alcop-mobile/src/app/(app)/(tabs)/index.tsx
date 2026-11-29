@@ -5,6 +5,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 
 import { ChipArea, Tarjeta, TituloSeccion } from '@/components/ui'
 import { api, mensajeDeError } from '@/lib/api'
+import { quitarPush } from '@/lib/push'
 import { authClient } from '@/lib/auth-client'
 import { fechaCorta, relativo, useDashboard, type AgendaItem, type AreaResumen } from '@/lib/dashboard'
 import { useMe } from '@/lib/me'
@@ -111,6 +112,7 @@ export default function Inicio() {
     : undefined
 
   const salir = async () => {
+    await quitarPush()
     await authClient.signOut()
     queryClient.clear()
   }

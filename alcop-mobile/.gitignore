@@ -43,3 +43,6 @@ yarn-error.*
 # env local
 .env
 .env.local
+
+# Firebase (push Android) — se sube a EAS como variable de archivo
+google-services.json

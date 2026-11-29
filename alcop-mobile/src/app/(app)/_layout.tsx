@@ -1,8 +1,10 @@
 import { Stack } from 'expo-router'
 
+import { usePush } from '@/lib/push'
 import { colors } from '@/lib/theme'
 
 export default function AppLayout() {
+  usePush()
   return (
     <Stack
       screenOptions={{

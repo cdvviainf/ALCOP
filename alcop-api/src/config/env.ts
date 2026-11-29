@@ -24,6 +24,16 @@ const envSchema = z.object({
   PROCEDIMIENTO_PDF_MAX_MB: z.coerce.number().int().positive().default(20),
   // Foto de hallazgo (tope de entrada; luego se optimiza con jimp). Docs/tecnica.md §6.
   IMAGEN_MAX_MB: z.coerce.number().int().positive().default(25),
+  // Notificaciones push de la app móvil (Docs/app-movil.md §7) vía Expo Push Service.
+  // PUSH_ENABLED=false apaga el worker y los envíos (los tokens se siguen registrando).
+  PUSH_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  // Token de acceso de Expo: solo si en expo.dev se activa "Enhanced push security".
+  EXPO_ACCESS_TOKEN: z.string().optional(),
+  // Recordatorio diario de agenda (cron, hora de Chile).
+  PUSH_RECORDATORIO_CRON: z.string().default('0 8 * * *'),
 })
 
 // Validación al arrancar (CLAUDE.md §12.9): si falta una variable crítica,

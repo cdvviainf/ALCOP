@@ -1,3 +1,4 @@
+import { encolarPush } from '../../alertas/push/push.queue.js'
 import { Prisma, type CalidadImagen, type EstadoVisita, type PlazoUnidad } from '@prisma/client'
 import { env } from '../../../config/env.js'
 import { prisma } from '../../../lib/prisma.js'
@@ -174,7 +175,7 @@ export const visitasService = {
   },
 
   async finalizar(id: number, data: FinalizarVisitaInput, actualizadoPor: string): Promise<VisitaDetalleDTO> {
-    return prisma.$transaction(async (tx) => {
+    const visita = await prisma.$transaction(async (tx) => {
       await lockVisitaEnCurso(tx, id)
       const hallazgos = await visitasRepository.contarHallazgos(id, tx)
       if (hallazgos === 0) throw new ConflictError('No se puede finalizar una visita sin hallazgos.')
@@ -186,6 +187,8 @@ export const visitasService = {
       const row = await visitasRepository.finalizar(id, data.resumenFinal ?? null, actualizadoPor, tx)
       return detalleToDTO(row)
     })
+    encolarPush({ tipo: 'visita-finalizada', area: 'PREVENCION', visitaId: id, actorId: actualizadoPor })
+    return visita
   },
 
   async eliminar(id: number, eliminadoPor: string): Promise<void> {
