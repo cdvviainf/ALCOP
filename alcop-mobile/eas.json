@@ -10,6 +10,16 @@
         "buildType": "apk"
       },
       "env": {
+        "APP_VARIANT": "production",
+        "EXPO_PUBLIC_API_URL": "https://api.alcop.cl/api"
+      }
+    },
+    "qa": {
+      "distribution": "internal",
+      "android": {
+        "buildType": "apk"
+      },
+      "env": {
         "APP_VARIANT": "qa",
         "EXPO_PUBLIC_API_URL": "https://zua9cnuqyxnq8vpwmrd1htiu.203.161.62.165.sslip.io/api"
       }

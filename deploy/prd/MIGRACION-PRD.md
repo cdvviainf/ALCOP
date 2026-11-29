@@ -96,8 +96,10 @@ ssh -t root@153.79.251.113 'bash /root/03-restore-db.sh <UUID-DB> /root/alcop_al
      restringir con `ufw` por IP de origen no sirve (Docker la salta): usar `DOCKER-USER` en iptables o aceptar el riesgo.
 
 ## 7. App móvil
-- [ ] `alcop-mobile/eas.json` perfil `production`: `EXPO_PUBLIC_API_URL=https://api.alcop.cl/api`.
-- [ ] `eas build --profile production`.
+- [x] `alcop-mobile/eas.json` (29-11-2026): perfil `preview` (APK interno, `cl.alcop.terreno`) y `production` (AAB Play Store) apuntan a `https://api.alcop.cl/api`; el APK contra QA quedó en el perfil `qa` (`cl.alcop.terreno.qa`).
+- [x] Keystore Android de `cl.alcop.terreno` generado y guardado en EAS (lo usan `preview` y `production`).
+- [ ] Push Android: Firebase con `cl.alcop.terreno` → `GOOGLE_SERVICES_JSON` en EAS + clave FCM V1 (`eas credentials`).
+- [ ] `eas build --profile production` (cuando esté la cuenta de Google Play de ALCOP). iOS espera la cuenta Apple Developer.
 
 ## 8. Cierre
 - [ ] Smoke test verde · login web y móvil · registro con foto · PDF generado.
