@@ -76,6 +76,8 @@ export default function FormulariosPage() {
   const [q, setQ] = useState('')
   const [qDeb, setQDeb] = useState('')
   const [page, setPage] = useState(1)
+  // Filtro por área (Prevención / Técnica); null = todas.
+  const [areaId, setAreaId] = useState<number | null>(null)
   const [eliminando, setEliminando] = useState<Formulario | null>(null)
 
   useEffect(() => {
@@ -87,16 +89,27 @@ export default function FormulariosPage() {
   }, [q])
 
   const { data, isLoading, isError } = useQuery({
-    queryKey: ['formularios', { q: qDeb, page }],
+    queryKey: ['formularios', { q: qDeb, page, areaId }],
     queryFn: () =>
       api
         .get('nucleo/formularios', {
-          searchParams: { page: String(page), limit: '20', ...(qDeb ? { q: qDeb } : {}) },
+          searchParams: {
+            page: String(page),
+            limit: '20',
+            ...(qDeb ? { q: qDeb } : {}),
+            ...(areaId ? { areaId: String(areaId) } : {}),
+          },
         })
         .json<Paginated<Formulario>>(),
   })
   const rows = data?.data ?? []
   const meta = data?.meta
+
+  const { data: areasResp } = useQuery({
+    queryKey: ['areas'],
+    queryFn: () => api.get('nucleo/areas').json<{ data: { id: number; nombre: string }[] }>(),
+  })
+  const areas = areasResp?.data ?? []
 
   const eliminar = useMutation({
     mutationFn: (id: number) => api.delete(`nucleo/formularios/${id}`),
@@ -159,15 +172,34 @@ export default function FormulariosPage() {
             ) : null}
           </div>
 
-          <div className="relative w-full max-w-sm">
-            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              type="search"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder="Buscar por nombre o código…"
-              className="h-10 rounded-lg bg-secondary pl-9 text-sm"
-            />
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+            <div className="relative w-full max-w-sm">
+              <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                type="search"
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                placeholder="Buscar por nombre o código…"
+                className="h-10 rounded-lg bg-secondary pl-9 text-sm"
+              />
+            </div>
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filtrar por área">
+              {[{ id: null, nombre: 'Todas' }, ...areas].map((a) => (
+                <Button
+                  key={a.id ?? 'todas'}
+                  type="button"
+                  size="sm"
+                  variant={areaId === a.id ? 'default' : 'outline'}
+                  aria-pressed={areaId === a.id}
+                  onClick={() => {
+                    setAreaId(a.id)
+                    setPage(1)
+                  }}
+                >
+                  {a.nombre}
+                </Button>
+              ))}
+            </div>
           </div>
 
           <TarjetasMovil

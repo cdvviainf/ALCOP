@@ -164,7 +164,7 @@ export const registrosTecnicaService = {
   ): Promise<{ id: number; mimetype: string; orden: number; url: string }> {
     if (!archivo || archivo.buffer.length === 0) throw new BusinessError('ARCHIVO_REQUERIDO', 'Debe adjuntar una imagen.', 422)
     if (archivo.buffer.length > env.IMAGEN_MAX_MB * 1024 * 1024) {
-      throw new BusinessError('ARCHIVO_DEMASIADO_GRANDE', `La imagen supera el límite de ${env.IMAGEN_MAX_MB} MB.`, 413)
+      throw new BusinessError('ARCHIVO_DEMASIADO_GRANDE', `La foto supera el límite de ${env.IMAGEN_MAX_MB} MB. Elige una resolución menor en la cámara e intenta de nuevo.`, 413)
     }
     if (!(await esImagenValida(archivo.buffer))) {
       throw new BusinessError('ARCHIVO_INVALIDO', 'El archivo no es una imagen válida.', 422)

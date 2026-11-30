@@ -1,5 +1,5 @@
 import { Prisma, type NivelAcceso, type TipoRespuesta } from '@prisma/client'
-import { ConflictError, ForbiddenError, NotFoundError } from '../../../shared/errors.js'
+import { BusinessError, ConflictError, ForbiddenError, NotFoundError } from '../../../shared/errors.js'
 import { paginate } from '../../../shared/pagination.js'
 import type { Paginated, PaginationQuery } from '../../../shared/pagination.js'
 import { formulariosRepository } from './formularios.repository.js'
@@ -199,6 +199,29 @@ export const formulariosService = {
       }
     }
 
+    // Reordenar (formularios-dinamicos.md §14): `orden` cubre cada pregunta existente por id y cada nueva por
+    // índice, una sola vez. Se admite con respuestas: estas apuntan a la pregunta por id.
+    if (data.orden) {
+      const existentes = new Set(existente.preguntas.map((p) => p.id))
+      const nNuevas = data.preguntasNuevas?.length ?? 0
+      const ids = data.orden.flatMap((o) => ('id' in o ? [o.id] : []))
+      const nuevas = data.orden.flatMap((o) => ('nueva' in o ? [o.nueva] : []))
+      const completo =
+        ids.length === existentes.size &&
+        new Set(ids).size === ids.length &&
+        ids.every((pid) => existentes.has(pid)) &&
+        nuevas.length === nNuevas &&
+        new Set(nuevas).size === nuevas.length &&
+        nuevas.every((n) => n < nNuevas)
+      if (!completo) {
+        throw new BusinessError(
+          'ORDEN_INVALIDO',
+          'El orden debe incluir cada pregunta del formulario (y cada pregunta nueva) exactamente una vez.',
+          422
+        )
+      }
+    }
+
     try {
       const row = await formulariosRepository.actualizar(
         id,
@@ -209,7 +232,8 @@ export const formulariosService = {
           activo: data.activo,
         },
         data.preguntas,
-        data.preguntasNuevas
+        data.preguntasNuevas,
+        data.orden
       )
       return detalleToDTO(row)
     } catch (err) {

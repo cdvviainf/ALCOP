@@ -4,6 +4,7 @@ import { use, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { FileText, Loader2, Pencil, Plus, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
+import { mensajeErrorFoto, prepararFoto, prepararFotos, SUBIDA_TIMEOUT_MS } from '@/lib/foto'
 
 import { api } from '@/lib/api'
 import { formatearTamano } from '@/lib/formato'
@@ -369,7 +370,7 @@ function AgregarHallazgo({
   }
 
   const crear = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       const fd = new FormData()
       fd.append('loteUnidadId', String(Number(loteUnidadId)))
       fd.append('tipoRegistro', tipoRegistro)
@@ -377,15 +378,15 @@ function AgregarHallazgo({
       fd.append('comentario', comentario.trim())
       // Solo si el usuario eligió calidad; si no, el backend usa el default configurado.
       if (calidadSel) fd.append('calidad', calidadSel)
-      archivos.forEach((f) => fd.append('imagen', f))
-      return api.post(`tecnica/visitas/${visitaId}/hallazgos`, { body: fd }).json()
+      ;(await prepararFotos(archivos)).forEach((f) => fd.append('imagen', f))
+      return api.post(`tecnica/visitas/${visitaId}/hallazgos`, { body: fd, timeout: SUBIDA_TIMEOUT_MS }).json()
     },
     onSuccess: () => {
       toast.success(esHallazgo ? 'Hallazgo agregado.' : 'Nota técnica agregada.')
       resetear()
       onAdded()
     },
-    onError: (err: Error) => toast.error(err.message || 'No se pudo agregar.'),
+    onError: (err: Error) => toast.error(archivos.length ? mensajeErrorFoto(err, 'No se pudo agregar.') : err.message || 'No se pudo agregar.'),
   })
 
   const agregarArchivos = (files: FileList | null) => {
@@ -564,12 +565,12 @@ function SubirFoto({ hallazgoId, onUploaded }: { hallazgoId: number; onUploaded:
     try {
       const fd = new FormData()
       if (calidadSel) fd.append('calidad', calidadSel)
-      fd.append('imagen', file)
-      await api.post(`tecnica/hallazgos/${hallazgoId}/fotos`, { body: fd })
+      fd.append('imagen', await prepararFoto(file))
+      await api.post(`tecnica/hallazgos/${hallazgoId}/fotos`, { body: fd, timeout: SUBIDA_TIMEOUT_MS })
       toast.success('Foto agregada.')
       onUploaded()
     } catch (err) {
-      toast.error((err as Error).message || 'No se pudo subir la foto.')
+      toast.error(mensajeErrorFoto(err))
     } finally {
       setSubiendo(false)
     }

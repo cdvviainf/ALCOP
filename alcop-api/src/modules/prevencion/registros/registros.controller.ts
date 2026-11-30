@@ -25,7 +25,7 @@ export async function parseMultipart(
     if (part.type === 'file') {
       const buffer = await part.toBuffer()
       if (part.file.truncated) {
-        throw new BusinessError('ARCHIVO_DEMASIADO_GRANDE', 'La imagen supera el tamaño máximo permitido.', 413)
+        throw new BusinessError('ARCHIVO_DEMASIADO_GRANDE', 'La foto supera el tamaño máximo permitido. Elige una resolución menor en la cámara e intenta de nuevo.', 413)
       }
       if (!archivo) archivo = { buffer }
     } else {

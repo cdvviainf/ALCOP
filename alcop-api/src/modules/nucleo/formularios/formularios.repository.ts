@@ -2,7 +2,8 @@ import type { Prisma } from '@prisma/client'
 import { prisma } from '../../../lib/prisma.js'
 import type { PaginationQuery } from '../../../shared/pagination.js'
 import { toPrismaRange } from '../../../shared/pagination.js'
-import type { PreguntaInput } from './formularios.schema.js'
+import { ConflictError } from '../../../shared/errors.js'
+import type { OrdenPreguntaInput, PreguntaInput } from './formularios.schema.js'
 
 const detalleInclude = {
   area: { select: { codigo: true, nombre: true } },
@@ -130,20 +131,48 @@ export const formulariosRepository = {
       activo?: boolean
     },
     preguntas?: PreguntaInput[],
-    preguntasNuevas?: PreguntaInput[]
+    preguntasNuevas?: PreguntaInput[],
+    orden?: OrdenPreguntaInput[]
   ) {
     // Si vienen preguntas, se reemplaza el set completo (borra + recrea) en una
     // transacción. El service ya garantizó que el formulario no tiene respuestas.
-    // `preguntasNuevas` en cambio se agregan al final conservando las existentes.
+    // `preguntasNuevas` en cambio se agregan conservando las existentes; con `orden`
+    // se reasigna la posición de todas (existentes por id, nuevas por índice).
     return prisma.$transaction(async (tx) => {
       if (preguntas) await tx.pregunta.deleteMany({ where: { formularioId: id } })
-      let nuevas: ReturnType<typeof preguntasCreate> = []
-      if (preguntasNuevas?.length) {
-        // Serializa altas concurrentes sobre el mismo formulario (orden consecutivo).
+      if (preguntasNuevas?.length || orden) {
+        // Serializa ediciones concurrentes de la estructura del mismo formulario.
         await tx.$queryRaw`SELECT id FROM "Formulario" WHERE id = ${id} FOR UPDATE`
-        const max = await tx.pregunta.aggregate({ where: { formularioId: id }, _max: { orden: true } })
-        nuevas = preguntasCreate(preguntasNuevas, (max._max.orden ?? 0) + 1)
       }
+
+      // Ids actuales DENTRO del lock: `orden` debe cubrirlos exactamente.
+      if (orden) {
+        const actuales = await tx.pregunta.findMany({ where: { formularioId: id }, select: { id: true } })
+        const pedidos = orden.flatMap((o) => ('id' in o ? [o.id] : []))
+        const set = new Set(actuales.map((p) => p.id))
+        if (pedidos.length !== set.size || pedidos.some((pid) => !set.has(pid))) {
+          throw new ConflictError('Las preguntas del formulario cambiaron mientras editabas. Recarga e intenta de nuevo.')
+        }
+      }
+
+      const max = preguntasNuevas?.length
+        ? (await tx.pregunta.aggregate({ where: { formularioId: id }, _max: { orden: true } }))._max.orden ?? 0
+        : 0
+      const nuevasIds: number[] = []
+      for (const fila of preguntasCreate(preguntasNuevas ?? [], max + 1)) {
+        const creada = await tx.pregunta.create({ data: { ...fila, formularioId: id }, select: { id: true } })
+        nuevasIds.push(creada.id)
+      }
+
+      if (orden) {
+        // `orden` es la posición 1..N en la lista final (el service ya validó que
+        // cubre todas las existentes y cada nueva exactamente una vez).
+        for (const [i, o] of orden.entries()) {
+          const preguntaId = 'id' in o ? o.id : nuevasIds[o.nueva]
+          await tx.pregunta.update({ where: { id: preguntaId }, data: { orden: i + 1 } })
+        }
+      }
+
       return tx.formulario.update({
         where: { id },
         data: {
@@ -153,7 +182,6 @@ export const formulariosRepository = {
           ...(data.requiereObra !== undefined ? { requiereObra: data.requiereObra } : {}),
           ...(data.activo !== undefined ? { activo: data.activo } : {}),
           ...(preguntas ? { preguntas: { create: preguntasCreate(preguntas) } } : {}),
-          ...(nuevas.length ? { preguntas: { create: nuevas } } : {}),
         },
         include: detalleInclude,
       })

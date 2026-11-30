@@ -32,7 +32,7 @@ async function parseMultipart(
     if (part.type === 'file') {
       const buffer = await part.toBuffer()
       if (part.file.truncated) {
-        throw new BusinessError('ARCHIVO_DEMASIADO_GRANDE', 'La imagen supera el tamaño máximo permitido.', 413)
+        throw new BusinessError('ARCHIVO_DEMASIADO_GRANDE', 'La foto supera el tamaño máximo permitido. Elige una resolución menor en la cámara e intenta de nuevo.', 413)
       }
       if (!archivo) archivo = { buffer }
     } else {
@@ -56,7 +56,7 @@ async function parseMultipartMulti(
       if (part.type === 'file') {
         const buffer = await part.toBuffer()
         if (part.file.truncated) {
-          throw new BusinessError('ARCHIVO_DEMASIADO_GRANDE', 'La imagen supera el tamaño máximo permitido.', 413)
+          throw new BusinessError('ARCHIVO_DEMASIADO_GRANDE', 'La foto supera el tamaño máximo permitido. Elige una resolución menor en la cámara e intenta de nuevo.', 413)
         }
         if (buffer.length > 0) archivos.push(buffer)
       } else {
@@ -71,7 +71,7 @@ async function parseMultipartMulti(
       throw new BusinessError('DEMASIADAS_FOTOS', `Máximo ${MAX_FOTOS_ALTA} fotos por registro.`, 413)
     }
     if (code === 'FST_REQ_FILE_TOO_LARGE') {
-      throw new BusinessError('ARCHIVO_DEMASIADO_GRANDE', 'La imagen supera el tamaño máximo permitido.', 413)
+      throw new BusinessError('ARCHIVO_DEMASIADO_GRANDE', 'La foto supera el tamaño máximo permitido. Elige una resolución menor en la cámara e intenta de nuevo.', 413)
     }
     throw err
   }

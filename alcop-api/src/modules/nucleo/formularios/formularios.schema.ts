@@ -69,6 +69,19 @@ export const actualizarFormularioSchema = z
     // formulario tenga respuestas: las respuestas previas quedan sin respuesta en
     // las nuevas (formularios-dinamicos.md §12).
     preguntasNuevas: z.array(preguntaSchema).min(1, 'Agrega al menos una pregunta').optional(),
+    // Nuevo orden de las preguntas, válido aunque el formulario tenga respuestas
+    // (las respuestas apuntan a la pregunta por id, no por posición). Debe incluir
+    // TODAS las preguntas existentes ({ id }) y, si vienen `preguntasNuevas`, cada
+    // una por su índice ({ nueva }) — así una nueva puede quedar entre existentes.
+    orden: z
+      .array(
+        z.union([
+          z.object({ id: z.number().int().positive() }).strict(),
+          z.object({ nueva: z.number().int().min(0) }).strict(),
+        ])
+      )
+      .min(1)
+      .optional(),
   })
   .refine((data) => Object.keys(data).length > 0, {
     message: 'Debe enviar al menos un campo a actualizar',
@@ -77,7 +90,12 @@ export const actualizarFormularioSchema = z
     message: 'Envía `preguntas` (reemplazo completo) o `preguntasNuevas` (agregar al final), no ambas.',
     path: ['preguntasNuevas'],
   })
+  .refine((data) => !(data.preguntas && data.orden), {
+    message: 'Con `preguntas` (reemplazo completo) el orden es el de la lista; no envíes `orden`.',
+    path: ['orden'],
+  })
 
+export type OrdenPreguntaInput = NonNullable<ActualizarFormularioInput['orden']>[number]
 export type PreguntaInput = z.infer<typeof preguntaSchema>
 export type CrearFormularioInput = z.infer<typeof crearFormularioSchema>
 export type ActualizarFormularioInput = z.infer<typeof actualizarFormularioSchema>

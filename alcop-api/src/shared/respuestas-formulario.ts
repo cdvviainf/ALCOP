@@ -22,6 +22,9 @@ export const guardarRespuestasSchema = z.object({
 export type GuardarRespuestasInput = z.infer<typeof guardarRespuestasSchema>
 export type RespuestaItemInput = z.infer<typeof respuestaItemSchema>
 
+// Largo máximo del texto "Otro" de una pregunta LOTE_UNIDAD (texto corto).
+export const LOTE_UNIDAD_OTRO_MAX = 100
+
 // Valores canónicos del tipo CHECKBOX (formularios-dinamicos.md §4).
 const CHECKBOX_VALIDOS = ['CUMPLE', 'NO_CUMPLE', 'N_A']
 
@@ -56,7 +59,8 @@ export function tieneValor(tipo: TipoRespuesta, r: ValorRow | undefined): boolea
     case 'TEXTO_LARGO':
       return !!r.valorTexto && r.valorTexto.trim().length > 0
     case 'LOTE_UNIDAD':
-      return r.valorLoteUnidadId !== null
+      // Unidad de la obra, o "Otro" con texto libre (§11.1).
+      return r.valorLoteUnidadId !== null || (!!r.valorTexto && r.valorTexto.trim().length > 0)
   }
 }
 
@@ -95,8 +99,16 @@ export function mapValores(tipo: TipoRespuesta, input: RespuestaItemInput, opcio
       }
       return { ...base, valorSeleccionMultiple: sel }
     }
-    case 'LOTE_UNIDAD':
-      return { ...base, valorLoteUnidadId: input.valorLoteUnidadId ?? null }
+    case 'LOTE_UNIDAD': {
+      // Una unidad de la obra, o "Otro" = texto corto en valorTexto (§11.1). Si
+      // vienen ambos manda la unidad.
+      if (input.valorLoteUnidadId) return { ...base, valorLoteUnidadId: input.valorLoteUnidadId }
+      const otro = input.valorTexto?.trim() || null
+      if (otro && otro.length > LOTE_UNIDAD_OTRO_MAX) {
+        throw new BusinessError('VALOR_INVALIDO', `"Otro" admite hasta ${LOTE_UNIDAD_OTRO_MAX} caracteres.`, 422)
+      }
+      return { ...base, valorTexto: otro }
+    }
   }
 }
 

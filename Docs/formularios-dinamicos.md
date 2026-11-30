@@ -193,3 +193,19 @@ model FormularioPermiso {
 - Migración `20261127000000_ubicacion_lote_unidad`: toda pregunta `TEXTO` de un formulario del área Técnica cuyo texto (sin marcas `*`) sea "Ubicación" pasa a `LOTE_UNIDAD`.
 - Respuestas previas en texto ("Lote 94 (Ch III)", "Casa 7 (CO)"): se vinculan a la `LoteUnidad` de la obra del registro cuando el texto empieza con `<nombre del tipo de lote> <número>` (mismo tipo, mismo correlativo). El texto original se conserva en `valorTexto`; si no hubo calce, la UI muestra "Registrado como texto: «…»" y el PDF imprime ese texto.
 - La migración corre una sola vez: si una obra configura sus lotes **después**, las respuestas antiguas de esa obra quedan con el texto original.
+
+### 11.1 Opción "Otro" en Unidad (Lote) (30-11-2026)
+
+> Pedido de Christian (30-11-2026): en las preguntas "Unidad (Lote)" / "Ubicación" se puede elegir **Otro** y escribir un texto corto.
+
+- **Sin cambio de modelo:** "Otro" = `valorLoteUnidadId = null` + `valorTexto` (máx. 100 caracteres, `422 VALOR_INVALIDO` si excede). Si vienen unidad y texto, manda la unidad y el texto se descarta.
+- **Obligatoria:** se satisface con una unidad **o** con texto "Otro" no vacío. Los registros antiguos con solo texto (migración §13 sin calce) quedan como "Otro" con ese texto.
+- **UI (web y app):** el selector agrega la opción "Otro" al final (aunque la obra no tenga unidades); al elegirla aparece un campo "Especifica la ubicación". El PDF imprime el texto.
+
+## 14. Anexo — Reordenar preguntas con respuestas (30-11-2026)
+
+> Pedido de Christian (30-11-2026): poder modificar el orden de las preguntas de un formulario, aunque ya tenga respuestas.
+
+- **API:** `PATCH /api/nucleo/formularios/:id` acepta `orden: Array<{ id } | { nueva }>`: la lista final completa, con cada pregunta existente por `id` y cada elemento de `preguntasNuevas` por su índice (`nueva`), exactamente una vez; si no, `422 ORDEN_INVALIDO`. Las nuevas pueden quedar intercaladas. Se aplica en una transacción con lock del formulario; si las preguntas cambiaron entre medio → `409`. Excluyente con `preguntas` (reemplazo completo, cuyo orden es el de la lista).
+- Reordenar no afecta respuestas (apuntan a la pregunta por id); registros, detalle y PDF muestran el orden nuevo.
+- **UI (builder):** con respuestas, las preguntas existentes siguen en solo lectura pero tienen flechas subir/bajar; las nuevas se pueden ubicar en cualquier posición. Sin respuestas, el comportamiento es el de siempre (reemplazo completo).

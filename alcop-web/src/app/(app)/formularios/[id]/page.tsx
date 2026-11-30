@@ -9,6 +9,7 @@ import { BreadcrumbBar } from '@/components/layout/top-bar'
 import { FormularioBuilder, type BuilderValues } from '@/components/modules/formulario-builder'
 
 interface PreguntaDetalle {
+  id: number
   texto: string
   tipoRespuesta: 'CHECKBOX' | 'SELECCION_MULTIPLE' | 'NUMERO' | 'TEXTO' | 'TEXTO_LARGO' | 'LOTE_UNIDAD'
   obligatoria: boolean
@@ -46,6 +47,7 @@ export default function EditarFormularioPage({ params }: { params: Promise<{ id:
         requiereObra: data.requiereObra,
         activo: data.activo,
         preguntas: data.preguntas.map((p) => ({
+          preguntaId: p.id,
           texto: p.texto,
           tipoRespuesta: p.tipoRespuesta,
           obligatoria: p.obligatoria,

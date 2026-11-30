@@ -53,6 +53,9 @@ const FORM_FUNCION: Record<string, string> = { PREVENCION: 'PREV_FORMULARIOS', T
 const CAT_FUNCION: Record<string, string> = { PREVENCION: 'PREV_CAT_CATEGORIAS', TECNICA: 'TEC_CAT_CATEGORIAS' }
 
 const preguntaForm = z.object({
+  // Id de la pregunta ya guardada (solo en edición). Con respuestas, identifica las
+  // preguntas existentes (bloqueadas pero reordenables) frente a las nuevas.
+  preguntaId: z.number().int().optional(),
   texto: z.string().trim().min(1, 'El texto es obligatorio'),
   tipoRespuesta: z.enum(['CHECKBOX', 'SELECCION_MULTIPLE', 'NUMERO', 'TEXTO', 'TEXTO_LARGO', 'LOTE_UNIDAD']),
   obligatoria: z.boolean(),
@@ -117,8 +120,6 @@ export function FormularioBuilder({
    *  editan (§6); solo se pueden agregar preguntas nuevas al final (§12). */
   preguntasEditables?: boolean
 }) {
-  // Cantidad de preguntas existentes bloqueadas (solo lectura) al inicio de la lista.
-  const bloqueadas = preguntasEditables ? 0 : initial.preguntas.length
   const router = useRouter()
   const queryClient = useQueryClient()
 
@@ -207,8 +208,21 @@ export function FormularioBuilder({
           activo: values.activo,
         }
         if (preguntasEditables) json.preguntas = preguntas
-        // Con respuestas: solo se envían las agregadas al final (las existentes no se tocan).
-        else if (todas.length > bloqueadas) json.preguntasNuevas = todas.slice(bloqueadas)
+        else {
+          // Con respuestas: las existentes no se editan, pero se pueden reordenar y
+          // se pueden intercalar preguntas nuevas (formularios-dinamicos.md §12/§14).
+          const nuevas: typeof todas = []
+          const orden = values.preguntas.map((p, i) => {
+            if (p.preguntaId != null) return { id: p.preguntaId }
+            nuevas.push(todas[i])
+            return { nueva: nuevas.length - 1 }
+          })
+          const ordenInicial = initial.preguntas.map((p) => p.preguntaId)
+          const cambioOrden =
+            nuevas.length > 0 || orden.some((o, i) => !('id' in o) || o.id !== ordenInicial[i])
+          if (nuevas.length) json.preguntasNuevas = nuevas
+          if (cambioOrden) json.orden = orden
+        }
         return api.patch(`nucleo/formularios/${formularioId}`, { json }).json()
       }
       // Alta: `activo` y `requiereObra` los fija el backend (QA-FD-006/007).
@@ -397,7 +411,8 @@ export function FormularioBuilder({
         {!preguntasEditables ? (
           <p className="rounded-lg bg-warn-bg px-4 py-3 text-xs font-medium text-warn-fg">
             Este formulario ya tiene respuestas registradas: sus preguntas actuales no se pueden modificar, pero puedes
-            agregar preguntas nuevas al final. Las respuestas anteriores quedarán sin respuesta en ellas.
+            cambiarlas de orden con las flechas y agregar preguntas nuevas. Las respuestas anteriores quedarán sin
+            respuesta en las nuevas.
           </p>
         ) : null}
 
@@ -405,17 +420,27 @@ export function FormularioBuilder({
           {fields.map((f, i) => {
             const tipo = preguntas?.[i]?.tipoRespuesta
             const errP = errors.preguntas?.[i]
-            if (i < bloqueadas) {
-              const p = preguntas?.[i]
+            if (!preguntasEditables && preguntas?.[i]?.preguntaId != null) {
+              const p = preguntas[i]
               return (
-                <div key={f.id} className="rounded-lg border border-border bg-card px-4 py-3">
-                  <div className="text-sm font-medium text-foreground">
-                    #{i + 1} · <PreguntaTexto texto={p?.texto ?? ''} />
+                <div key={f.id} className="flex items-start gap-3 rounded-lg border border-border bg-card px-4 py-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-medium text-foreground">
+                      #{i + 1} · <PreguntaTexto texto={p.texto ?? ''} />
+                    </div>
+                    <div className="text-xs text-muted-foreground">
+                      {TIPOS.find((t) => t.value === p.tipoRespuesta)?.label ?? p.tipoRespuesta}
+                      {p.obligatoria ? ' · obligatoria' : ''}
+                      {p.permiteFoto ? (p.fotoObligatoria ? ' · foto obligatoria' : ' · con foto') : ''}
+                    </div>
                   </div>
-                  <div className="text-xs text-muted-foreground">
-                    {TIPOS.find((t) => t.value === p?.tipoRespuesta)?.label ?? p?.tipoRespuesta}
-                    {p?.obligatoria ? ' · obligatoria' : ''}
-                    {p?.permiteFoto ? (p.fotoObligatoria ? ' · foto obligatoria' : ' · con foto') : ''}
+                  <div className="flex shrink-0 gap-1">
+                    <Button type="button" variant="ghost" size="icon-sm" aria-label="Subir" disabled={i === 0} onClick={() => move(i, i - 1)}>
+                      <ArrowUp />
+                    </Button>
+                    <Button type="button" variant="ghost" size="icon-sm" aria-label="Bajar" disabled={i === fields.length - 1} onClick={() => move(i, i + 1)}>
+                      <ArrowDown />
+                    </Button>
                   </div>
                 </div>
               )
@@ -431,7 +456,7 @@ export function FormularioBuilder({
                     {errP?.texto?.message ? <p className="text-xs text-destructive">{errP.texto.message}</p> : null}
                   </div>
                   <div className="order-2 flex gap-1 sm:order-3 sm:mt-6">
-                    <Button type="button" variant="ghost" size="icon-sm" aria-label="Subir" disabled={i === bloqueadas} onClick={() => move(i, i - 1)}>
+                    <Button type="button" variant="ghost" size="icon-sm" aria-label="Subir" disabled={i === 0} onClick={() => move(i, i - 1)}>
                       <ArrowUp />
                     </Button>
                     <Button type="button" variant="ghost" size="icon-sm" aria-label="Bajar" disabled={i === fields.length - 1} onClick={() => move(i, i + 1)}>
@@ -443,7 +468,7 @@ export function FormularioBuilder({
                       size="icon-sm"
                       aria-label="Quitar"
                       className="text-destructive hover:text-destructive"
-                      disabled={fields.length === 1 || i < bloqueadas}
+                      disabled={fields.length === 1}
                       onClick={() => remove(i)}
                     >
                       <Trash2 />

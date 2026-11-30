@@ -243,7 +243,7 @@ export const visitasService = {
         throw new BusinessError('ARCHIVO_REQUERIDO', 'Una de las imágenes está vacía.', 422)
       }
       if (buffer.length > env.IMAGEN_MAX_MB * 1024 * 1024) {
-        throw new BusinessError('ARCHIVO_DEMASIADO_GRANDE', `La imagen supera el límite de ${env.IMAGEN_MAX_MB} MB.`, 413)
+        throw new BusinessError('ARCHIVO_DEMASIADO_GRANDE', `La foto supera el límite de ${env.IMAGEN_MAX_MB} MB. Elige una resolución menor en la cámara e intenta de nuevo.`, 413)
       }
       if (!(await esImagenValida(buffer))) {
         throw new BusinessError('ARCHIVO_INVALIDO', 'Uno de los archivos no es una imagen válida.', 422)
@@ -346,7 +346,7 @@ export const visitasService = {
       throw new BusinessError('ARCHIVO_REQUERIDO', 'Debe adjuntar una imagen.', 422)
     }
     if (archivo.buffer.length > env.IMAGEN_MAX_MB * 1024 * 1024) {
-      throw new BusinessError('ARCHIVO_DEMASIADO_GRANDE', `La imagen supera el límite de ${env.IMAGEN_MAX_MB} MB.`, 413)
+      throw new BusinessError('ARCHIVO_DEMASIADO_GRANDE', `La foto supera el límite de ${env.IMAGEN_MAX_MB} MB. Elige una resolución menor en la cámara e intenta de nuevo.`, 413)
     }
     const hallazgo = await visitasRepository.buscarHallazgo(hallazgoId)
     if (!hallazgo) throw new NotFoundError('Hallazgo', String(hallazgoId))

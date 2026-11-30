@@ -78,7 +78,7 @@ export async function subirMultipart<T = unknown>(ruta: string, fd: FormData, ti
             (xhr.status === 401
               ? 'Tu sesión expiró. Vuelve a ingresar.'
               : xhr.status === 413
-                ? 'La foto es demasiado grande.'
+                ? 'La foto es demasiado grande. Elige una resolución menor en la cámara e intenta de nuevo.'
                 : 'No se pudo subir la información.')
         )
       )

@@ -39,6 +39,9 @@ const CHECK = [
   { valor: 'N_A', nombre: 'N.A.' },
 ] as const
 
+/** Valor del selector de unidad para la opción "Otro" (texto corto). */
+const UNIDAD_OTRO = -1
+
 /** Quita las marcas de revisión del import (**negrita**, *Rev*) para mostrar el texto. */
 function textoPregunta(s: string): string {
   return s.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/\s*\*Rev\*/g, '')
@@ -54,7 +57,8 @@ function semilla(reg: RegistroDetalle): Map<number, Valor> {
       numero: r?.valorNumero != null ? String(r.valorNumero) : '',
       checkbox: r?.valorCheckbox ?? '',
       seleccion: r?.valorSeleccionMultiple ?? [],
-      unidadId: r?.valorLoteUnidadId ?? null,
+      // Sin unidad pero con texto = "Otro" (o texto previo a la conversión de "Ubicación").
+      unidadId: r?.valorLoteUnidadId ?? (r?.valorTexto ? UNIDAD_OTRO : null),
     })
   }
   return m
@@ -105,6 +109,15 @@ export default function RegistroPantalla() {
     (reg?.preguntas ?? []).map((p) => {
       const v = valores.get(p.id) ?? VACIO
       const num = v.numero.trim().replace(',', '.')
+      if (p.tipoRespuesta === 'LOTE_UNIDAD') {
+        // Unidad de la obra, u "Otro" con texto corto (formularios-dinamicos.md §11.1).
+        const otro = v.unidadId === UNIDAD_OTRO
+        return {
+          preguntaId: p.id,
+          valorLoteUnidadId: otro ? null : v.unidadId,
+          valorTexto: otro ? v.texto.trim() || null : null,
+        }
+      }
       return {
         preguntaId: p.id,
         valorTexto: v.texto.trim() || null,
@@ -312,14 +325,22 @@ function PreguntaCard({
         <View style={{ gap: 4 }}>
           <Selector
             etiqueta={undefined}
-            items={opcionesUnidad.map((u) => ({ id: u.id, nombre: u.descripcion }))}
+            items={[...opcionesUnidad.map((u) => ({ id: u.id, nombre: u.descripcion })), { id: UNIDAD_OTRO, nombre: 'Otro' }]}
             valor={v.unidadId}
             onCambio={(uid) => onCambio({ unidadId: Number(uid) })}
             deshabilitado={!editable}
             placeholder="Selecciona la unidad…"
             vacio="La obra no tiene unidades de lote configuradas."
           />
-          {!v.unidadId && v.texto ? <Text style={ui.sub}>Registrado como texto: «{v.texto}»</Text> : null}
+          {v.unidadId === UNIDAD_OTRO ? (
+            <Campo
+              value={v.texto}
+              onChangeText={(t) => onCambio({ texto: t })}
+              placeholder="Especifica la ubicación"
+              maxLength={100}
+              editable={editable}
+            />
+          ) : null}
         </View>
       ) : (
         <Campo

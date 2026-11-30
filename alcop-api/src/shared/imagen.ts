@@ -1,5 +1,6 @@
 import Jimp from 'jimp'
 import type { CalidadImagen } from '@prisma/client'
+import { BusinessError } from './errors.js'
 
 /**
  * Optimización de imágenes de hallazgos (Docs/tecnica.md §4, dec. #2). Cada foto se
@@ -32,12 +33,26 @@ export interface ImagenOptimizada {
   alto: number | null
 }
 
-/** ¿El buffer es una imagen decodificable? */
+/** Mensaje para el usuario cuando la foto excede lo que el servidor procesa. */
+export const MENSAJE_IMAGEN_GRANDE =
+  'La foto es demasiado grande. Elige una resolución menor en la cámara (o una foto más liviana) e intenta de nuevo.'
+
+/** jimp (jpeg-js) corta la decodificación de imágenes enormes por memoria. */
+function esErrorDeTamano(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err)
+  return /maxMemoryUsageInMB|maxResolutionInMP|memory|allocat/i.test(msg)
+}
+
+/**
+ * ¿El buffer es una imagen decodificable? Si no se puede decodificar por su tamaño
+ * (resolución), lanza 413 con un mensaje que lo explica en vez de "imagen inválida".
+ */
 export async function esImagenValida(entrada: Buffer): Promise<boolean> {
   try {
     await Jimp.read(entrada)
     return true
-  } catch {
+  } catch (err) {
+    if (esErrorDeTamano(err)) throw new BusinessError('IMAGEN_DEMASIADO_GRANDE', MENSAJE_IMAGEN_GRANDE, 413)
     return false
   }
 }
@@ -47,8 +62,9 @@ export async function optimizarImagen(entrada: Buffer, calidad: CalidadImagen): 
   let image: Jimp
   try {
     image = await Jimp.read(entrada)
-  } catch {
-    throw new Error('El archivo no es una imagen válida.')
+  } catch (err) {
+    if (esErrorDeTamano(err)) throw new BusinessError('IMAGEN_DEMASIADO_GRANDE', MENSAJE_IMAGEN_GRANDE, 413)
+    throw new BusinessError('ARCHIVO_INVALIDO', 'El archivo no es una imagen válida.', 422)
   }
   const w = image.getWidth()
   const h = image.getHeight()

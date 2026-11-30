@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Camera, FileText, Loader2, Lock, Save, X } from 'lucide-react'
 import { toast } from 'sonner'
+import { mensajeErrorFoto, prepararFoto, SUBIDA_TIMEOUT_MS } from '@/lib/foto'
 
 import { api } from '@/lib/api'
 import { cn } from 'cn'
@@ -84,6 +85,10 @@ interface Valor {
   valorLoteUnidadId: string
 }
 
+// Valor del Select para la opción "Otro" de una pregunta LOTE_UNIDAD (texto corto).
+const LOTE_OTRO = 'OTRO'
+const LOTE_OTRO_MAX = 100
+
 const VACIO: Valor = { valorTexto: '', valorNumero: '', valorCheckbox: '', valorSeleccionMultiple: [], valorLoteUnidadId: '' }
 const CHECK_OPCIONES = [
   { value: 'CUMPLE', label: 'Cumple' },
@@ -110,7 +115,8 @@ function seed(reg: Registro): Map<number, Valor> {
       valorNumero: r?.valorNumero != null ? String(r.valorNumero) : '',
       valorCheckbox: r?.valorCheckbox ?? '',
       valorSeleccionMultiple: r?.valorSeleccionMultiple ?? [],
-      valorLoteUnidadId: r?.valorLoteUnidadId != null ? String(r.valorLoteUnidadId) : '',
+      // Sin unidad pero con texto = "Otro" (o texto previo a la conversión de "Ubicación").
+      valorLoteUnidadId: r?.valorLoteUnidadId != null ? String(r.valorLoteUnidadId) : r?.valorTexto ? LOTE_OTRO : '',
     })
   }
   return m
@@ -170,6 +176,15 @@ export function RegistroFormularioDetalle({ registroId, config }: { registroId: 
     mutationFn: () => {
       const respuestas = (reg?.preguntas ?? []).map((p) => {
         const v = answers.get(p.id)
+        if (p.tipoRespuesta === 'LOTE_UNIDAD') {
+          // Unidad de la obra, u "Otro" con texto corto (formularios-dinamicos.md §11.1).
+          const otro = v?.valorLoteUnidadId === LOTE_OTRO
+          return {
+            preguntaId: p.id,
+            valorLoteUnidadId: !otro && v?.valorLoteUnidadId ? Number(v.valorLoteUnidadId) : null,
+            valorTexto: otro && v?.valorTexto?.trim() ? v.valorTexto.trim() : null,
+          }
+        }
         return {
           preguntaId: p.id,
           valorTexto: v?.valorTexto?.trim() ? v.valorTexto.trim() : null,
@@ -346,16 +361,18 @@ function PreguntaCard({
   const fileRef = useRef<HTMLInputElement>(null)
 
   const subirFoto = useMutation({
-    mutationFn: (file: File) => {
+    mutationFn: async (file: File) => {
       const fd = new FormData()
-      fd.append('imagen', file)
-      return api.post(`${apiBase}/${registroId}/preguntas/${pregunta.id}/fotos`, { body: fd }).json()
+      fd.append('imagen', await prepararFoto(file))
+      return api
+        .post(`${apiBase}/${registroId}/preguntas/${pregunta.id}/fotos`, { body: fd, timeout: SUBIDA_TIMEOUT_MS })
+        .json()
     },
     onSuccess: () => {
       toast.success('Foto subida.')
       onFotoChange()
     },
-    onError: (err: Error) => toast.error(err.message || 'No se pudo subir la foto.'),
+    onError: (err: Error) => toast.error(mensajeErrorFoto(err)),
   })
   const quitarFoto = useMutation({
     mutationFn: (fotoId: number) => api.delete(`${apiBase}/fotos/${fotoId}`),
@@ -404,11 +421,11 @@ function PreguntaCard({
             <Select
               value={v.valorLoteUnidadId || null}
               onValueChange={(val) => onChange({ valorLoteUnidadId: typeof val === 'string' ? val : '' })}
-              items={Object.fromEntries(unidades.map((u) => [String(u.id), u.descripcion]))}
+              items={{ ...Object.fromEntries(unidades.map((u) => [String(u.id), u.descripcion])), [LOTE_OTRO]: 'Otro' }}
               disabled={!editable}
             >
               <SelectTrigger className="w-full max-w-xs">
-                <SelectValue placeholder={unidades.length ? 'Selecciona la unidad…' : 'La obra no tiene unidades'} />
+                <SelectValue placeholder="Selecciona la unidad…" />
               </SelectTrigger>
               <SelectContent>
                 {unidades.map((u) => (
@@ -416,11 +433,18 @@ function PreguntaCard({
                     {u.descripcion}
                   </SelectItem>
                 ))}
+                <SelectItem value={LOTE_OTRO}>Otro</SelectItem>
               </SelectContent>
             </Select>
-            {/* Registros anteriores a la conversión de "Ubicación" a lista: texto original. */}
-            {!v.valorLoteUnidadId && v.valorTexto ? (
-              <p className="text-xs text-muted-foreground">Registrado como texto: «{v.valorTexto}»</p>
+            {v.valorLoteUnidadId === LOTE_OTRO ? (
+              <Input
+                placeholder="Especifica la ubicación"
+                value={v.valorTexto}
+                maxLength={LOTE_OTRO_MAX}
+                disabled={!editable}
+                onChange={(e) => onChange({ valorTexto: e.target.value })}
+                className="max-w-xs"
+              />
             ) : null}
           </div>
         ) : pregunta.tipoRespuesta === 'CHECKBOX' ? (
