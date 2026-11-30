@@ -9,14 +9,17 @@ import { cn } from 'cn'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 
-// Visitas por mes (Técnica vs Prevención), filtrable por obra. SVG propio: sin
-// librería de gráficos → render inmediato. Una sola escala Y (mismas unidades).
+// Visitas y registros por mes de UN área (Técnica o Prevención), filtrable por obra.
+// SVG propio: sin librería de gráficos → render inmediato. Una sola escala Y.
 
-interface VisitasMensuales {
+type Area = 'TECNICA' | 'PREVENCION'
+
+interface SerieMensual {
   obraId: number | null
   meses: string[]
   tecnica: number[] | null
   prevencion: number[] | null
+  registros: { tecnica: number[] | null; prevencion: number[] | null }
 }
 interface ObraOpcion {
   id: number
@@ -24,11 +27,12 @@ interface ObraOpcion {
   nombre: string
 }
 
-// Color sigue a la entidad (validado: CVD ΔE 23.4, contraste ≥ 3:1 sobre blanco).
-const SERIES = [
-  { key: 'tecnica', nombre: 'Técnica', color: '#0284c7' },
-  { key: 'prevencion', nombre: 'Prevención', color: '#e0441b' },
-] as const
+// Visitas en el color del área; registros en violeta (el mismo en ambos gráficos).
+const AREA: Record<Area, { nombre: string; campo: 'tecnica' | 'prevencion'; color: string }> = {
+  TECNICA: { nombre: 'Técnica', campo: 'tecnica', color: '#0284c7' },
+  PREVENCION: { nombre: 'Prevención', campo: 'prevencion', color: '#e0441b' },
+}
+const COLOR_REGISTROS = '#6a4cc2'
 
 const MES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic']
 const MES_LARGO = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre']
@@ -48,28 +52,28 @@ function escala(max: number) {
   return { tope: Math.ceil(max / paso) * paso, paso }
 }
 
-export function VisitasMensualesChart({ obras }: { obras: ObraOpcion[] }) {
+export function SerieMensualChart({ area, obras }: { area: Area; obras: ObraOpcion[] }) {
+  const cfg = AREA[area]
   const [obra, setObra] = useState<string>(TODAS)
   const [verTabla, setVerTabla] = useState(false)
 
   const { data, isLoading, isFetching, isError } = useQuery({
-    queryKey: ['dashboard', 'visitas-mensuales', obra],
+    queryKey: ['dashboard', 'visitas-mensuales', obra], // compartida por ambos gráficos
     queryFn: () =>
       api
         .get('nucleo/dashboard/visitas-mensuales', { searchParams: obra === TODAS ? {} : { obraId: obra } })
-        .json<VisitasMensuales>(),
+        .json<SerieMensual>(),
     placeholderData: keepPreviousData, // al filtrar se mantiene el gráfico anterior (sin parpadeo)
     staleTime: 60_000,
   })
 
-  const series = useMemo(
-    () =>
-      SERIES.flatMap((s) => {
-        const valores = data?.[s.key]
-        return valores ? [{ ...s, valores, total: valores.reduce((a, b) => a + b, 0) }] : []
-      }),
-    [data]
-  )
+  const series = useMemo(() => {
+    const defs = [
+      { key: 'visitas', nombre: 'Visitas', color: cfg.color, valores: data?.[cfg.campo] ?? null },
+      { key: 'registros', nombre: 'Registros', color: COLOR_REGISTROS, valores: data?.registros?.[cfg.campo] ?? null },
+    ]
+    return defs.flatMap((s) => (s.valores ? [{ ...s, valores: s.valores, total: s.valores.reduce((a, b) => a + b, 0) }] : []))
+  }, [data, cfg])
 
   // Ancho real del contenedor → SVG nítido (texto sin escalar).
   // (callback ref: el contenedor aparece recién tras cargar o al volver de la tabla)
@@ -105,7 +109,7 @@ export function VisitasMensualesChart({ obras }: { obras: ObraOpcion[] }) {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="flex items-center gap-2 text-[17px] font-bold">
-            Visitas por mes
+            {cfg.nombre} · visitas y registros por mes
             {isFetching && !isLoading ? <Loader2 className="size-3.5 animate-spin text-muted-foreground" /> : null}
           </h2>
           <p className="text-sm text-muted-foreground">Últimos {n || 12} meses</p>
@@ -153,7 +157,7 @@ export function VisitasMensualesChart({ obras }: { obras: ObraOpcion[] }) {
       ) : isLoading ? (
         <div className="mt-3 h-[240px] animate-pulse rounded-xl bg-muted" />
       ) : !series.length ? (
-        <p className="py-16 text-center text-sm text-muted-foreground">Tu perfil no tiene acceso a visitas.</p>
+        <p className="py-16 text-center text-sm text-muted-foreground">Tu perfil no tiene acceso a esta área.</p>
       ) : verTabla ? (
         <div className="mt-3 max-h-[260px] overflow-auto">
           <table className="w-full text-sm tabular-nums">
@@ -188,7 +192,7 @@ export function VisitasMensualesChart({ obras }: { obras: ObraOpcion[] }) {
               width={ancho}
               height={ALTO}
               role="img"
-              aria-label={`Visitas por mes: ${series.map((s) => `${s.nombre} ${s.total}`).join(', ')}`}
+              aria-label={`${cfg.nombre}, por mes: ${series.map((s) => `${s.nombre} ${s.total}`).join(', ')}`}
               onMouseLeave={() => setHover(null)}
             >
               {/* Grilla y eje Y (recesivos) */}

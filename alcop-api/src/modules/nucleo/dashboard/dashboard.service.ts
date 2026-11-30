@@ -301,15 +301,28 @@ export const dashboardService = {
     }
     const desde = new Date(`${lista[0]}-01T00:00:00Z`)
 
-    const [tec, prev] = await Promise.all([
+    const regTec = puede(ctx, ['TEC_REGISTROS', 'TEC_PROGRAMACION'])
+    const regPrev = puede(ctx, ['PREV_REGISTROS', 'PREV_PROGRAMACION'])
+    // El mes de la visita es su `fecha` (día); el del registro, su fechaHora en Santiago.
+    // `desde` se corre un día atrás para no perder registros del 1° en hora local.
+    const desdeRegistro = new Date(desde.getTime() - 86_400_000)
+    const [tec, prev, rTec, rPrev] = await Promise.all([
       verTecnica ? dashboardRepository.visitasTecnicasPorMes(ids, desde) : null,
       verPrevencion ? dashboardRepository.visitasPrevencionPorMes(ids, desde) : null,
+      regTec ? dashboardRepository.registrosPorMes(ids, desdeRegistro, 'TECNICA') : null,
+      regPrev ? dashboardRepository.registrosPorMes(ids, desdeRegistro, 'PREVENCION') : null,
     ])
     const serie = (rows: Array<{ mes: string; n: number }> | null) => {
       if (!rows) return null
       const m = new Map(rows.map((r) => [r.mes, r.n]))
       return lista.map((k) => m.get(k) ?? 0)
     }
-    return { obraId: obraId ?? null, meses: lista, tecnica: serie(tec), prevencion: serie(prev) }
+    return {
+      obraId: obraId ?? null,
+      meses: lista,
+      tecnica: serie(tec),
+      prevencion: serie(prev),
+      registros: { tecnica: serie(rTec), prevencion: serie(rPrev) },
+    }
   },
 }

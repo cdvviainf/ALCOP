@@ -7,7 +7,9 @@ export type EstadoRegistro = 'COMPLETADO' | 'EN_PROCESO' | 'VENCIDO' | 'NO_INICI
 /**
  * Agregados del Dashboard (CLAUDE.md §12.2). Todo se acota a las obras visibles del
  * usuario: primero se resuelven sus ids y el resto de las consultas filtra por
- * `obraId IN (...)` con agregaciones en la BD (groupBy / COUNT), nunca filas sueltas.
+ * `obraId IN (...)` con agregaciones en la BD (groupBy / COUNT). Única excepción: el
+ * estado de los registros técnicos, que cruza agendamientos y registros en el service
+ * (no hay FK entre ambos); se traen solo las columnas mínimas.
  */
 export const dashboardRepository = {
   async obrasVisibles(alcance: AlcanceObras) {
@@ -75,6 +77,23 @@ export const dashboardRepository = {
       SELECT to_char(v.fecha, 'YYYY-MM') AS mes, COUNT(*)::int AS n
       FROM "VisitaPrevencion" v
       WHERE v."eliminadoEn" IS NULL AND v.fecha >= ${desde} AND v."obraId" = ANY(${obraIds})
+      GROUP BY 1`
+  },
+
+  /**
+   * Registros (RespuestaFormulario, borrador o cerrado) por mes ('YYYY-MM', hora de
+   * Santiago) de los formularios del área, desde `desde`.
+   */
+  async registrosPorMes(obraIds: number[], desde: Date, areaCodigo: 'TECNICA' | 'PREVENCION') {
+    if (!obraIds.length) return []
+    return prisma.$queryRaw<Array<{ mes: string; n: number }>>`
+      SELECT to_char(r."fechaHora" AT TIME ZONE 'America/Santiago', 'YYYY-MM') AS mes, COUNT(*)::int AS n
+      FROM "RespuestaFormulario" r
+      JOIN "Formulario" f ON f.id = r."formularioId"
+      JOIN "Area" a ON a.id = f."areaId"
+      WHERE a.codigo = ${areaCodigo}
+        AND r."fechaHora" >= ${desde}
+        AND r."obraId" = ANY(${obraIds})
       GROUP BY 1`
   },
 

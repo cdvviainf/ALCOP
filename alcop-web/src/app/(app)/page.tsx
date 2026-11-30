@@ -9,8 +9,8 @@ import { cn } from 'cn'
 import { TopBar } from '@/components/layout/top-bar'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { VisitasMensualesChart } from '@/components/modules/dashboard/visitas-mensuales-chart'
-import { RegistrosEstado, type RegistrosAreas } from '@/components/modules/dashboard/registros-estado'
+import { SerieMensualChart } from '@/components/modules/dashboard/serie-mensual-chart'
+import { MiniDona, TarjetaDona, type Segmento } from '@/components/modules/dashboard/dona'
 
 // Dashboard (Panel de obras y resumen): un solo GET agregado a /nucleo/dashboard.
 // El backend ya acota a las obras con acceso (UsuarioObra; esAdmin ve todas) y
@@ -28,6 +28,17 @@ interface Categoria {
 interface AreaResumen {
   visitas: number
   hallazgos: Categoria[]
+}
+interface EstadosRegistro {
+  completados: number
+  enProceso: number
+  vencidos: number
+  noIniciados: number
+  total: number
+}
+interface RegistrosAreas {
+  tecnica: EstadosRegistro | null
+  prevencion: EstadosRegistro | null
 }
 interface ObraResumen {
   id: number
@@ -80,12 +91,12 @@ const COLOR_ESTADO: Record<EstadoObra, { nombre: string; color: string }> = {
   TERMINADA: { nombre: 'Terminada', color: '#8f8a82' },
 }
 
-const ESTADO_OBRA: Record<EstadoObra, { label: string; dot: string }> = {
-  EN_EJECUCION: { label: 'en ejecución', dot: 'bg-ok-fg' },
-  SIN_INICIAR: { label: 'sin iniciar', dot: 'bg-sky-600' },
-  SUSPENDIDA: { label: 'suspendida', dot: 'bg-warn-fg' },
-  TERMINADA: { label: 'terminada', dot: 'bg-label' },
-}
+const ESTADOS_REGISTRO = [
+  { key: 'completados', nombre: 'Completados', color: '#1e7b34' },
+  { key: 'enProceso', nombre: 'En proceso', color: '#3a78c9' },
+  { key: 'vencidos', nombre: 'Vencidos', color: '#d9412f' },
+  { key: 'noIniciados', nombre: 'No iniciados', color: '#9a9a95' },
+] as const
 
 // ─── Fechas (strings YYYY-MM-DD; sin zona: se comparan como días) ─────────────
 const DIAS = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb']
@@ -106,13 +117,8 @@ function relativo(fecha: string, hoy: string): { texto: string; tono: 'hoy' | 'm
   return { texto: `En ${d} días`, tono: '' }
 }
 const pl = (n: number, s: string, p: string) => (n === 1 ? s : p)
-const fmt = new Intl.NumberFormat('es-CL')
 
 // ─── Piezas ──────────────────────────────────────────────────────────────────
-function Tarjeta({ className, children }: { className?: string; children: React.ReactNode }) {
-  return <article className={cn('rounded-2xl border border-border bg-card p-5', className)}>{children}</article>
-}
-
 function ChipArea({ area }: { area: Area }) {
   return (
     <span className={cn('rounded-full px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap', AREA[area].chip)}>
@@ -121,69 +127,53 @@ function ChipArea({ area }: { area: Area }) {
   )
 }
 
-/** Barra apilada proporcional (sin librería de gráficos: CSS puro, render instantáneo). */
-function BarraApilada({ area, items, alto = 'h-2' }: { area: Area; items: Categoria[]; alto?: string }) {
-  const total = items.reduce((s, c) => s + c.n, 0)
-  const etiqueta = items.map((c) => `${c.n} ${c.nombre}`).join(', ')
-  if (!total) return <div className={cn('rounded-full bg-muted', alto)} aria-label="Sin hallazgos" />
-  return (
-    <div className={cn('flex gap-0.5', alto)} role="img" aria-label={etiqueta}>
-      {items.map((c, i) =>
-        c.n ? (
-          <span
-            key={c.codigo}
-            title={`${c.nombre}: ${c.n}`}
-            className="block min-w-1 rounded-full"
-            style={{ flex: c.n, background: colorDe(area, c, i) }}
-          />
-        ) : null
-      )}
-    </div>
-  )
-}
-
-interface FilaKpi {
-  key: string
-  n: number
-  nombre: string
-  color: string
-}
-
-/**
- * Tarjeta KPI uniforme (Obras / Técnica / Prevención): título · número grande
- * centrado a la izquierda · filas a la derecha alineadas desde arriba.
- */
-function KpiCard({ titulo, total, etiquetaTotal, filas }: { titulo: string; total: number; etiquetaTotal: string; filas: FilaKpi[] }) {
-  return (
-    <Tarjeta className="flex flex-col">
-      <h3 className="text-xl font-bold leading-tight">{titulo}</h3>
-      <div className="my-4 h-px bg-border" />
-      <div className="grid flex-1 grid-cols-[minmax(3.5rem,.6fr)_minmax(0,1.6fr)] gap-3">
-        <div className="flex items-center justify-center border-r border-border pr-3">
-          <span className="text-[64px] font-bold leading-none tracking-tight tabular-nums" aria-label={`${total} ${etiquetaTotal}`}>
-            {fmt.format(total)}
-          </span>
-        </div>
-        <ul className="flex flex-col gap-2" aria-label={titulo}>
-          {filas.map((f) => (
-            <li
-              key={f.key}
-              className="flex h-9 items-center gap-2.5 rounded-xl px-3"
-              style={{ background: `color-mix(in oklab, ${f.color} 12%, transparent)` }}
-            >
-              <span className="min-w-6 text-lg font-bold leading-none tabular-nums">{fmt.format(f.n)}</span>
-              <i className="size-2.5 flex-none rounded-full" style={{ background: f.color }} />
-              <span className="truncate text-sm">{f.nombre}</span>
-            </li>
-          ))}
-        </ul>
-      </div>
-    </Tarjeta>
-  )
-}
-
-const filasArea = (area: Area, data: AreaResumen): FilaKpi[] =>
+// Segmentos de las donas
+const segObras = (porEstado: Record<EstadoObra, number>): Segmento[] =>
+  (['EN_EJECUCION', 'SIN_INICIAR', 'SUSPENDIDA', 'TERMINADA'] as const).map((e) => ({
+    key: e,
+    n: porEstado[e],
+    nombre: COLOR_ESTADO[e].nombre,
+    color: COLOR_ESTADO[e].color,
+  }))
+const segHallazgos = (area: Area, data: AreaResumen): Segmento[] =>
   data.hallazgos.map((c, i) => ({ key: c.codigo, n: c.n, nombre: c.nombre, color: colorDe(area, c, i) }))
+const segRegistros = (e: EstadosRegistro): Segmento[] => ESTADOS_REGISTRO.map((s) => ({ ...s, n: e[s.key] }))
+const totalHallazgos = (data: AreaResumen) => data.hallazgos.reduce((s, c) => s + c.n, 0)
+
+/** Fila de un área en el resumen general: Visitas (anillo = hallazgos) + Registros (anillo = estados). */
+function FilaArea({ area, visitas, registros }: { area: Area; visitas: AreaResumen | null; registros: EstadosRegistro | null }) {
+  if (!visitas && !registros) return null
+  const nombre = AREA[area].nombre
+  const criterio = area === 'TECNICA' ? 'Técnica' : 'Prevención'
+  return (
+    <section className="space-y-3" aria-label={nombre}>
+      <h2 className="flex items-center gap-2 text-[17px] font-bold">
+        <ChipArea area={area} />
+        {nombre}
+      </h2>
+      <div className={cn('grid gap-4', visitas && registros && 'lg:grid-cols-2')}>
+        {visitas ? (
+          <TarjetaDona
+            titulo={area === 'TECNICA' ? 'Visitas Técnicas' : 'Visitas de Prevención'}
+            nota={`${totalHallazgos(visitas)} ${pl(totalHallazgos(visitas), 'hallazgo', 'hallazgos')} · ${area === 'TECNICA' ? 'por tipo' : 'por nivel de riesgo'}`}
+            centro={visitas.visitas}
+            etiqueta={pl(visitas.visitas, 'visita', 'visitas')}
+            segmentos={segHallazgos(area, visitas)}
+          />
+        ) : null}
+        {registros ? (
+          <TarjetaDona
+            titulo={`Registros ${criterio}`}
+            nota="Por estado"
+            centro={registros.total}
+            etiqueta={pl(registros.total, 'registro', 'registros')}
+            segmentos={segRegistros(registros)}
+          />
+        ) : null}
+      </div>
+    </section>
+  )
+}
 
 function FilaAgenda({ a, hoy, puedeRegistrar }: { a: AgendaItem; hoy: string; puedeRegistrar: boolean }) {
   const enCurso = a.area === 'TECNICA' && a.fecha < hoy && a.vence >= hoy
@@ -272,56 +262,59 @@ function Agenda({ d }: { d: Dashboard }) {
   )
 }
 
-function BloqueObraArea({ area, data }: { area: Area; data: AreaResumen }) {
-  const total = data.hallazgos.reduce((s, c) => s + c.n, 0)
-  return (
-    <div className="space-y-2">
-      <div className="flex items-center justify-between gap-2">
-        <ChipArea area={area} />
-        <span className="text-xs text-muted-foreground tabular-nums">
-          {data.visitas} {pl(data.visitas, 'visita', 'visitas')}
-        </span>
-      </div>
-      <div className="flex items-baseline gap-2">
-        <span className="text-[28px] font-bold leading-none tabular-nums">{total}</span>
-        <span className="text-[13px] text-muted-foreground">{pl(total, 'hallazgo', 'hallazgos')}</span>
-      </div>
-      <BarraApilada area={area} items={data.hallazgos} />
-      {total ? (
-        <ul className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
-          {data.hallazgos.map((c, i) =>
-            c.n ? (
-              <li key={c.codigo} className="flex items-center gap-1.5">
-                <i className="size-2 rounded-full" style={{ background: colorDe(area, c, i) }} />
-                {c.nombre} <b className="font-semibold text-foreground tabular-nums">{c.n}</b>
-              </li>
-            ) : null
-          )}
-        </ul>
-      ) : null}
-    </div>
-  )
-}
-
 function TarjetaObra({ o }: { o: ObraResumen }) {
   const terminada = o.estado === 'TERMINADA'
+  const areas = [
+    { area: 'TECNICA' as const, visitas: o.tecnica, registros: o.registros.tecnica },
+    { area: 'PREVENCION' as const, visitas: o.prevencion, registros: o.registros.prevencion },
+  ]
+  const titulo = (area: Area, texto: string, extra?: string) => (
+    <span className="flex items-center gap-2">
+      <ChipArea area={area} />
+      {texto}
+      {extra ? <span className="font-normal text-muted-foreground">· {extra}</span> : null}
+    </span>
+  )
+
   return (
-    <Tarjeta className={cn('flex flex-col gap-4 p-4', terminada && 'bg-muted/40')}>
+    <article className={cn('flex flex-col gap-4 rounded-2xl border border-border bg-card p-4 sm:p-5', terminada && 'bg-muted/40')}>
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="font-semibold leading-tight">{o.nombre}</div>
           <span className="font-mono text-xs text-muted-foreground">{o.codigo}</span>
         </div>
         {o.estado !== 'EN_EJECUCION' ? (
-          <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-semibold capitalize text-muted-foreground">
-            {ESTADO_OBRA[o.estado].label}
+          <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-semibold text-muted-foreground">
+            {COLOR_ESTADO[o.estado].nombre}
           </span>
         ) : null}
       </div>
-      {o.prevencion ? <BloqueObraArea area="PREVENCION" data={o.prevencion} /> : null}
-      {o.prevencion && o.tecnica ? <div className="h-px bg-border" /> : null}
-      {o.tecnica ? <BloqueObraArea area="TECNICA" data={o.tecnica} /> : null}
-    </Tarjeta>
+      {/* 4 secciones: Visitas y Registros de Técnica y de Prevención */}
+      <div className="grid gap-x-6 gap-y-5 border-t border-border pt-4 md:grid-cols-2 xl:grid-cols-4">
+        {areas.flatMap(({ area, visitas, registros }) => [
+          visitas ? (
+            <MiniDona
+              key={`v-${area}`}
+              titulo={titulo(area, 'Visitas', `${totalHallazgos(visitas)} ${pl(totalHallazgos(visitas), 'hallazgo', 'hallazgos')}`)}
+              centro={visitas.visitas}
+              etiqueta={pl(visitas.visitas, 'visita', 'visitas')}
+              segmentos={segHallazgos(area, visitas)}
+              conPct={false}
+            />
+          ) : null,
+          registros ? (
+            <MiniDona
+              key={`r-${area}`}
+              titulo={titulo(area, 'Registros')}
+              centro={registros.total}
+              etiqueta={pl(registros.total, 'registro', 'registros')}
+              segmentos={segRegistros(registros)}
+              conPct={false}
+            />
+          ) : null,
+        ])}
+      </div>
+    </article>
   )
 }
 
@@ -354,10 +347,11 @@ export default function DashboardPage() {
     staleTime: 60_000,
   })
 
-  const nAreas = d ? Number(!!d.tecnica) + Number(!!d.prevencion) : 2
   const verAgenda = !!d && d.permisos.agenda.length > 0
-  const verGrafico = !!d && (d.permisos.tecnica || d.permisos.prevencion) && d.obras.total > 0
-  const verPorObra = !!d && (d.permisos.prevencion || d.permisos.tecnica) && d.porObra.length > 0
+  const hayObras = !!d && d.obras.total > 0
+  const verTec = !!d && (!!d.tecnica || !!d.registros.tecnica)
+  const verPrev = !!d && (!!d.prevencion || !!d.registros.prevencion)
+  const verPorObra = hayObras && (verTec || verPrev)
 
   return (
     <>
@@ -367,7 +361,7 @@ export default function DashboardPage() {
           <header className="flex items-end justify-between gap-4">
             <div>
               <h1 className="text-2xl font-bold text-foreground">Dashboard</h1>
-              <p className="text-sm text-muted-foreground">Resumen de obras, inspecciones y hallazgos.</p>
+              <p className="text-sm text-muted-foreground">Resumen de obras, visitas y registros.</p>
             </div>
             {d ? <div className="hidden text-right text-sm font-semibold sm:block">{fechaCorta(d.hoy)} {d.hoy.slice(0, 4)}</div> : null}
           </header>
@@ -386,59 +380,50 @@ export default function DashboardPage() {
 
           {d ? (
             <>
-              <section
-                aria-label="Resumen general"
-                className={cn(
-                  'grid gap-4 md:grid-cols-2',
-                  nAreas === 2 && '[&>*:first-child]:md:col-span-2 xl:[&>*:first-child]:col-span-1',
-                  nAreas === 2 && 'xl:grid-cols-3',
-                  nAreas === 1 && 'xl:grid-cols-2'
-                )}
-              >
-                <KpiCard
+              {/* 1. Obras y agenda */}
+              <div className={cn('grid gap-4', verAgenda && 'lg:grid-cols-2')}>
+                <TarjetaDona
                   titulo="Obras"
-                  total={d.obras.total}
-                  etiquetaTotal={pl(d.obras.total, 'obra con acceso', 'obras con acceso')}
-                  filas={(['EN_EJECUCION', 'SIN_INICIAR', 'SUSPENDIDA', 'TERMINADA'] as const).map((e) => ({
-                    key: e,
-                    n: d.obras.porEstado[e],
-                    nombre: COLOR_ESTADO[e].nombre,
-                    color: COLOR_ESTADO[e].color,
-                  }))}
+                  nota="Por estado"
+                  centro={d.obras.total}
+                  etiqueta={pl(d.obras.total, 'obra', 'obras')}
+                  segmentos={segObras(d.obras.porEstado)}
                 />
-                {d.tecnica ? (
-                  <KpiCard titulo="Visitas Técnicas" total={d.tecnica.visitas} etiquetaTotal="visitas técnicas" filas={filasArea('TECNICA', d.tecnica)} />
-                ) : null}
-                {d.prevencion ? (
-                  <KpiCard
-                    titulo="Visitas de Prevención"
-                    total={d.prevencion.visitas}
-                    etiquetaTotal="visitas de prevención"
-                    filas={filasArea('PREVENCION', d.prevencion)}
-                  />
-                ) : null}
-              </section>
+                {verAgenda ? <Agenda d={d} /> : null}
+              </div>
 
-              {verGrafico || verAgenda ? (
-                <div className={cn('grid gap-4', verGrafico && verAgenda && 'xl:grid-cols-2')}>
-                  {verGrafico ? <VisitasMensualesChart obras={d.porObra} /> : null}
-                  {verAgenda ? <Agenda d={d} /> : null}
+              {/* 2–3. Totales por área: visitas y registros */}
+              {hayObras ? (
+                <>
+                  <FilaArea area="TECNICA" visitas={d.tecnica} registros={d.registros.tecnica} />
+                  <FilaArea area="PREVENCION" visitas={d.prevencion} registros={d.registros.prevencion} />
+                  {d.registros.tecnica || d.registros.prevencion ? (
+                    <p className="-mt-3 text-xs italic text-muted-foreground">
+                      Registros: <b>Completado</b> si está cerrado; <b>Vencido</b> si no se cerró y pasó su plazo (Prevención: el día
+                      agendado; Técnica: el término de la ventana); <b>En proceso</b> si está en borrador dentro del plazo; <b>No iniciado</b>{' '}
+                      si aún no se registra. En Técnica el registro se asocia al agendamiento de la misma obra y formulario; los registros
+                      sin agendamiento cuentan según su estado.
+                    </p>
+                  ) : null}
+                </>
+              ) : null}
+
+              {/* 4. Gráficos mensuales por área */}
+              {hayObras && (verTec || verPrev) ? (
+                <div className={cn('grid gap-4', verTec && verPrev && 'xl:grid-cols-2')}>
+                  {verTec ? <SerieMensualChart area="TECNICA" obras={d.porObra} /> : null}
+                  {verPrev ? <SerieMensualChart area="PREVENCION" obras={d.porObra} /> : null}
                 </div>
               ) : null}
 
-              {d.obras.total > 0 && d.permisos.registros.length > 0 ? (
-                <RegistrosEstado total={d.registros} obras={d.porObra} />
-              ) : null}
-
+              {/* 5. Por obra */}
               {verPorObra ? (
                 <section className="space-y-3" aria-labelledby="h-obras">
                   <div>
-                    <h2 id="h-obras" className="text-[17px] font-bold">Hallazgos por obra</h2>
-                    <p className="text-sm text-muted-foreground">
-                      Visitas y hallazgos registrados en cada obra a la que tienes acceso.
-                    </p>
+                    <h2 id="h-obras" className="text-[17px] font-bold">Por obra</h2>
+                    <p className="text-sm text-muted-foreground">Visitas y registros de Técnica y Prevención en cada obra a la que tienes acceso.</p>
                   </div>
-                  <div className="grid gap-3.5 sm:grid-cols-[repeat(auto-fill,minmax(260px,1fr))]">
+                  <div className="grid gap-3.5">
                     {d.porObra.map((o) => (
                       <TarjetaObra key={o.id} o={o} />
                     ))}

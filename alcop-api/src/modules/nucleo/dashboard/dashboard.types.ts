@@ -85,4 +85,6 @@ export interface VisitasMensualesDTO {
   /** null = el perfil no permite ver esa área. */
   tecnica: number[] | null
   prevencion: number[] | null
+  /** Registros (borrador o cerrado) por mes de su fecha/hora; null = sin permiso de registros del área. */
+  registros: { tecnica: number[] | null; prevencion: number[] | null }
 }
