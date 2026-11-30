@@ -2,6 +2,8 @@ import type { AreaProgramacion } from '@prisma/client'
 import { prisma } from '../../../lib/prisma.js'
 import { whereObrasVisibles, type AlcanceObras } from '../../../shared/obra-alcance.js'
 
+export type EstadoRegistro = 'COMPLETADO' | 'EN_PROCESO' | 'VENCIDO' | 'NO_INICIADO'
+
 /**
  * Agregados del Dashboard (CLAUDE.md §12.2). Todo se acota a las obras visibles del
  * usuario: primero se resuelven sus ids y el resto de las consultas filtra por
@@ -124,6 +126,65 @@ export const dashboardRepository = {
       },
       orderBy: [{ programacion: { fecha: 'asc' } }, { id: 'asc' }],
       take: 300,
+    })
+  },
+
+  /**
+   * Prevención: formularios agendados por obra × estado (dashboard de registros).
+   * Un agendamiento se cumple al CERRAR su registro; vence el mismo día agendado.
+   * Si el formulario se eliminó, solo cuentan los ya cerrados (histórico).
+   */
+  async registrosPrevencionPorObraEstado(obraIds: number[], hoy: string) {
+    if (!obraIds.length) return []
+    return prisma.$queryRaw<Array<{ obraId: number; estado: EstadoRegistro; n: number }>>`
+      SELECT p."obraId" AS "obraId",
+        CASE
+          WHEN r.estado = 'CERRADO' THEN 'COMPLETADO'
+          WHEN p.fecha < ${hoy}::date THEN 'VENCIDO'
+          WHEN r.id IS NOT NULL THEN 'EN_PROCESO'
+          ELSE 'NO_INICIADO'
+        END AS estado,
+        COUNT(*)::int AS n
+      FROM "FormularioProgramado" fp
+      JOIN "ProgramacionPrevencion" p ON p.id = fp."programacionId"
+      JOIN "Formulario" f ON f.id = fp."formularioId"
+      LEFT JOIN "RespuestaFormulario" r ON r."formularioProgramadoId" = fp.id
+      WHERE fp."eliminadoEn" IS NULL AND p."eliminadoEn" IS NULL
+        AND p.area = 'PREVENCION'
+        AND (f."eliminadoEn" IS NULL OR r.estado = 'CERRADO')
+        AND p."obraId" = ANY(${obraIds})
+      GROUP BY 1, 2`
+  },
+
+  /** Técnica: formularios agendados (ventana) de las obras; el cruce con los registros lo hace el service. */
+  async programadosTecnica(obraIds: number[]) {
+    if (!obraIds.length) return []
+    return prisma.formularioProgramado.findMany({
+      where: {
+        eliminadoEn: null,
+        formulario: { eliminadoEn: null },
+        programacion: { eliminadoEn: null, area: 'TECNICA', obraId: { in: obraIds } },
+      },
+      select: {
+        id: true,
+        formularioId: true,
+        fechaInicio: true,
+        fechaTermino: true,
+        programacion: { select: { obraId: true, fecha: true } },
+      },
+    })
+  },
+
+  /** Técnica: registros directos (sin calendario) de formularios del área, de las obras. */
+  async registrosTecnica(obraIds: number[]) {
+    if (!obraIds.length) return []
+    return prisma.respuestaFormulario.findMany({
+      where: {
+        formularioProgramadoId: null,
+        formulario: { area: { codigo: 'TECNICA' } },
+        obraId: { in: obraIds },
+      },
+      select: { id: true, obraId: true, formularioId: true, estado: true, fechaHora: true },
     })
   },
 }

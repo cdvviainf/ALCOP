@@ -12,6 +12,28 @@ export interface AreaResumenDTO {
   hallazgos: CategoriaConteoDTO[]
 }
 
+/**
+ * Registros (formularios) por estado. Unidad: el formulario agendado en el calendario
+ * (+ en Técnica, los registros directos que no calzan con ningún agendamiento).
+ * - completados: registro CERRADO.
+ * - vencidos: sin cerrar y su plazo ya pasó (Prevención: el día; Técnica: término de la ventana).
+ * - enProceso: registro en BORRADOR dentro del plazo.
+ * - noIniciados: sin registro y dentro del plazo.
+ */
+export interface EstadosRegistroDTO {
+  completados: number
+  enProceso: number
+  vencidos: number
+  noIniciados: number
+  total: number
+}
+
+export interface RegistrosAreasDTO {
+  /** null = el perfil no ve los registros de esa área. */
+  tecnica: EstadosRegistroDTO | null
+  prevencion: EstadosRegistroDTO | null
+}
+
 export interface ObraResumenDTO {
   id: number
   codigo: string
@@ -21,6 +43,7 @@ export interface ObraResumenDTO {
   tecnica: AreaResumenDTO | null
   /** Solo si el usuario puede ver Prevención. */
   prevencion: AreaResumenDTO | null
+  registros: RegistrosAreasDTO
 }
 
 export interface AgendaItemDTO {
@@ -43,10 +66,14 @@ export interface DashboardDTO {
     agenda: AreaProgramacion[]
     /** Puede abrir el registro (llenado) desde la agenda: PREV_REGISTROS / TEC_REGISTROS. */
     registrar: AreaProgramacion[]
+    /** Ve el estado de los registros del área: *_REGISTROS o *_PROGRAMACION. */
+    registros: AreaProgramacion[]
   }
   obras: { total: number; porEstado: Record<EstadoObra, number> }
   tecnica: AreaResumenDTO | null
   prevencion: AreaResumenDTO | null
+  /** Registros por estado, sumando todas las obras visibles. */
+  registros: RegistrosAreasDTO
   porObra: ObraResumenDTO[]
   agenda: { dias: number; atrasadas: AgendaItemDTO[]; proximas: AgendaItemDTO[] }
 }

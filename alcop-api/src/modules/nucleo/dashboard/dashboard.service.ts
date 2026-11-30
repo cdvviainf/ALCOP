@@ -1,9 +1,16 @@
 import type { AreaProgramacion, EstadoObra, NivelAcceso } from '@prisma/client'
 import type { AlcanceObras } from '../../../shared/obra-alcance.js'
-import { dashboardRepository } from './dashboard.repository.js'
+import { dashboardRepository, type EstadoRegistro } from './dashboard.repository.js'
 import { NotFoundError } from '../../../shared/errors.js'
 import type { VisitasMensualesDTO } from './dashboard.types.js'
-import type { AgendaItemDTO, AreaResumenDTO, CategoriaConteoDTO, DashboardDTO, ObraResumenDTO } from './dashboard.types.js'
+import type {
+  AgendaItemDTO,
+  AreaResumenDTO,
+  CategoriaConteoDTO,
+  DashboardDTO,
+  EstadosRegistroDTO,
+  ObraResumenDTO,
+} from './dashboard.types.js'
 
 const TZ_OBRA = 'America/Santiago'
 const fmtDia = new Intl.DateTimeFormat('en-CA', { timeZone: TZ_OBRA, year: 'numeric', month: '2-digit', day: '2-digit' })
@@ -43,6 +50,92 @@ function porCategoria(catalogo: Catalogo, conteo: Map<number | null, number>, si
   return out
 }
 
+const vacios = (): EstadosRegistroDTO => ({ completados: 0, enProceso: 0, vencidos: 0, noIniciados: 0, total: 0 })
+
+function sumar(e: EstadosRegistroDTO, estado: EstadoRegistro, n = 1) {
+  if (estado === 'COMPLETADO') e.completados += n
+  else if (estado === 'EN_PROCESO') e.enProceso += n
+  else if (estado === 'VENCIDO') e.vencidos += n
+  else e.noIniciados += n
+  e.total += n
+}
+
+type ProgramadoTec = Awaited<ReturnType<typeof dashboardRepository.programadosTecnica>>[number]
+type RegistroTec = Awaited<ReturnType<typeof dashboardRepository.registrosTecnica>>[number]
+
+/**
+ * Estado de los registros técnicos por obra. El registro técnico es de aplicación
+ * directa (no queda enlazado al agendamiento), así que se cruza por obra + formulario:
+ * a cada formulario agendado le toca el primer registro libre hecho dentro de su
+ * ventana (día de Santiago); si no hay, el primero hecho después del término
+ * (cumplido con atraso). Los registros que no calzan con ningún agendamiento cuentan
+ * por sí solos (CERRADO = completado, BORRADOR = en proceso).
+ */
+function estadosTecnica(programados: ProgramadoTec[], registros: RegistroTec[], hoy: string) {
+  const grupos = new Map<string, { progs: Array<{ obraId: number; ini: string; fin: string }>; regs: Array<RegistroTec & { dia: string; usado: boolean }> }>()
+  const grupo = (obraId: number, formularioId: number) => {
+    const k = `${obraId}:${formularioId}`
+    let g = grupos.get(k)
+    if (!g) grupos.set(k, (g = { progs: [], regs: [] }))
+    return g
+  }
+  for (const p of programados) {
+    const ini = dia(p.fechaInicio ?? p.programacion.fecha)
+    const fin = dia(p.fechaTermino ?? p.fechaInicio ?? p.programacion.fecha)
+    grupo(p.programacion.obraId, p.formularioId).progs.push({ obraId: p.programacion.obraId, ini, fin })
+  }
+  for (const r of registros) grupo(r.obraId, r.formularioId).regs.push({ ...r, dia: fmtDia.format(r.fechaHora), usado: false })
+
+  const porObra = new Map<number, EstadosRegistroDTO>()
+  const de = (obraId: number) => {
+    let e = porObra.get(obraId)
+    if (!e) porObra.set(obraId, (e = vacios()))
+    return e
+  }
+  for (const g of grupos.values()) {
+    g.progs.sort((a, b) => a.ini.localeCompare(b.ini) || a.fin.localeCompare(b.fin))
+    g.regs.sort((a, b) => a.fechaHora.getTime() - b.fechaHora.getTime() || a.id - b.id)
+    const asignado = new Array<RegistroTec | undefined>(g.progs.length)
+    // 1ª pasada: dentro de la ventana. 2ª: después del término (atrasado).
+    g.progs.forEach((p, i) => {
+      const r = g.regs.find((x) => !x.usado && x.dia >= p.ini && x.dia <= p.fin)
+      if (r) {
+        r.usado = true
+        asignado[i] = r
+      }
+    })
+    g.progs.forEach((p, i) => {
+      if (asignado[i]) return
+      const r = g.regs.find((x) => !x.usado && x.dia > p.fin)
+      if (r) {
+        r.usado = true
+        asignado[i] = r
+      }
+    })
+    g.progs.forEach((p, i) => {
+      const r = asignado[i]
+      const estado: EstadoRegistro =
+        r?.estado === 'CERRADO' ? 'COMPLETADO' : p.fin < hoy ? 'VENCIDO' : r ? 'EN_PROCESO' : 'NO_INICIADO'
+      sumar(de(p.obraId), estado)
+    })
+    for (const r of g.regs) if (!r.usado) sumar(de(r.obraId), r.estado === 'CERRADO' ? 'COMPLETADO' : 'EN_PROCESO')
+  }
+  return porObra
+}
+
+/** Total sumando las obras. */
+function totalDe(porObra: Map<number, EstadosRegistroDTO>): EstadosRegistroDTO {
+  const t = vacios()
+  for (const e of porObra.values()) {
+    t.completados += e.completados
+    t.enProceso += e.enProceso
+    t.vencidos += e.vencidos
+    t.noIniciados += e.noIniciados
+    t.total += e.total
+  }
+  return t
+}
+
 /** Dashboard (Panel de obras y resumen): visibilidad por obra (acceso) y por área (perfil). */
 export const dashboardService = {
   async obtener(ctx: ContextoDashboard, dias: number): Promise<DashboardDTO> {
@@ -54,6 +147,8 @@ export const dashboardService = {
     const registrar: AreaProgramacion[] = []
     if (puede(ctx, ['PREV_REGISTROS'])) registrar.push('PREVENCION')
     if (puede(ctx, ['TEC_REGISTROS'])) registrar.push('TECNICA')
+    const regPrev = puede(ctx, ['PREV_REGISTROS', 'PREV_PROGRAMACION'])
+    const regTec = puede(ctx, ['TEC_REGISTROS', 'TEC_PROGRAMACION'])
 
     const hoy = fmtDia.format(new Date())
     const limite = sumarDias(hoy, dias)
@@ -61,7 +156,7 @@ export const dashboardService = {
     const obras = await dashboardRepository.obrasVisibles(ctx.alcance)
     const ids = obras.map((o) => o.id)
 
-    const [visTec, visPrev, hallTec, hallPrev, tipos, niveles, agendaRows] = await Promise.all([
+    const [visTec, visPrev, hallTec, hallPrev, tipos, niveles, agendaRows, regPrevRows, progTec, regsTec] = await Promise.all([
       verTecnica ? dashboardRepository.visitasTecnicasPorObra(ids) : [],
       verPrevencion ? dashboardRepository.visitasPrevencionPorObra(ids) : [],
       verTecnica ? dashboardRepository.hallazgosTecnicosPorObraTipo(ids) : [],
@@ -69,7 +164,19 @@ export const dashboardService = {
       verTecnica ? dashboardRepository.tiposHallazgo() : [],
       verPrevencion ? dashboardRepository.nivelesRiesgo() : [],
       dashboardRepository.agendaDelUsuario(ctx.alcance.usuarioId, ids, areasAgenda, new Date(`${limite}T00:00:00Z`)),
+      regPrev ? dashboardRepository.registrosPrevencionPorObraEstado(ids, hoy) : [],
+      regTec ? dashboardRepository.programadosTecnica(ids) : [],
+      regTec ? dashboardRepository.registrosTecnica(ids) : [],
     ])
+
+    // ─── Registros por estado ───────────────────────────────────────────────
+    const regPrevObra = new Map<number, EstadosRegistroDTO>()
+    for (const r of regPrevRows) {
+      const e = regPrevObra.get(r.obraId) ?? vacios()
+      sumar(e, r.estado, r.n)
+      regPrevObra.set(r.obraId, e)
+    }
+    const regTecObra = regTec ? estadosTecnica(progTec, regsTec, hoy) : new Map<number, EstadosRegistroDTO>()
 
     // ─── Conteos por obra ───────────────────────────────────────────────────
     const visTecObra = new Map(visTec.map((r) => [r.obraId, r._count._all]))
@@ -110,6 +217,10 @@ export const dashboardService = {
       estado: o.estado,
       tecnica: verTecnica ? resumenTec(visTecObra.get(o.id) ?? 0, hallTecObra.get(o.id) ?? new Map()) : null,
       prevencion: verPrevencion ? resumenPrev(visPrevObra.get(o.id) ?? 0, hallPrevObra.get(o.id) ?? new Map()) : null,
+      registros: {
+        tecnica: regTec ? (regTecObra.get(o.id) ?? vacios()) : null,
+        prevencion: regPrev ? (regPrevObra.get(o.id) ?? vacios()) : null,
+      },
     }))
 
     // ─── Agenda ─────────────────────────────────────────────────────────────
@@ -144,7 +255,13 @@ export const dashboardService = {
 
     return {
       hoy,
-      permisos: { tecnica: verTecnica, prevencion: verPrevencion, agenda: areasAgenda, registrar },
+      permisos: {
+        tecnica: verTecnica,
+        prevencion: verPrevencion,
+        agenda: areasAgenda,
+        registrar,
+        registros: [...(regPrev ? (['PREVENCION'] as const) : []), ...(regTec ? (['TECNICA'] as const) : [])],
+      },
       obras: { total: obras.length, porEstado },
       tecnica: verTecnica
         ? resumenTec(
@@ -158,6 +275,10 @@ export const dashboardService = {
             hallPrevTotal
           )
         : null,
+      registros: {
+        tecnica: regTec ? totalDe(regTecObra) : null,
+        prevencion: regPrev ? totalDe(regPrevObra) : null,
+      },
       porObra,
       agenda: { dias, atrasadas, proximas },
     }

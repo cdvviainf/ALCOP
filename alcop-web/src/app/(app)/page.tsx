@@ -10,6 +10,7 @@ import { TopBar } from '@/components/layout/top-bar'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { VisitasMensualesChart } from '@/components/modules/dashboard/visitas-mensuales-chart'
+import { RegistrosEstado, type RegistrosAreas } from '@/components/modules/dashboard/registros-estado'
 
 // Dashboard (Panel de obras y resumen): un solo GET agregado a /nucleo/dashboard.
 // El backend ya acota a las obras con acceso (UsuarioObra; esAdmin ve todas) y
@@ -35,6 +36,7 @@ interface ObraResumen {
   estado: EstadoObra
   tecnica: AreaResumen | null
   prevencion: AreaResumen | null
+  registros: RegistrosAreas
 }
 interface AgendaItem {
   id: number
@@ -47,10 +49,11 @@ interface AgendaItem {
 }
 interface Dashboard {
   hoy: string
-  permisos: { tecnica: boolean; prevencion: boolean; agenda: Area[]; registrar: Area[] }
+  permisos: { tecnica: boolean; prevencion: boolean; agenda: Area[]; registrar: Area[]; registros: Area[] }
   obras: { total: number; porEstado: Record<EstadoObra, number> }
   tecnica: AreaResumen | null
   prevencion: AreaResumen | null
+  registros: RegistrosAreas
   porObra: ObraResumen[]
   agenda: { dias: number; atrasadas: AgendaItem[]; proximas: AgendaItem[] }
 }
@@ -421,6 +424,10 @@ export default function DashboardPage() {
                   {verGrafico ? <VisitasMensualesChart obras={d.porObra} /> : null}
                   {verAgenda ? <Agenda d={d} /> : null}
                 </div>
+              ) : null}
+
+              {d.obras.total > 0 && d.permisos.registros.length > 0 ? (
+                <RegistrosEstado total={d.registros} obras={d.porObra} />
               ) : null}
 
               {verPorObra ? (
