@@ -41,12 +41,12 @@ export async function parseMultipart(
 export const registrosController = {
   async listar(request: FastifyRequest, reply: FastifyReply) {
     const { page, limit, obraId, estado } = listarRegistrosQuerySchema.parse(request.query)
-    return reply.send(await registrosService.listar({ page, limit }, obraId, estado))
+    return reply.send(await registrosService.listar({ page, limit }, obraId, estado, alcanceDe(request)))
   },
 
   async obtener(request: FastifyRequest, reply: FastifyReply) {
     const { id } = registroIdParamSchema.parse(request.params)
-    return reply.send(await registrosService.obtener(id))
+    return reply.send(await registrosService.obtener(id, alcanceDe(request)))
   },
 
   async guardar(request: FastifyRequest, reply: FastifyReply) {
@@ -75,7 +75,7 @@ export const registrosController = {
 
   async descargarFoto(request: FastifyRequest, reply: FastifyReply) {
     const { fotoId } = fotoIdParamSchema.parse(request.params)
-    const { datos, mimetype } = await registrosService.descargarFoto(fotoId)
+    const { datos, mimetype } = await registrosService.descargarFoto(fotoId, alcanceDe(request))
     reply.header('Content-Type', mimetype)
     reply.header('Cache-Control', 'private, max-age=86400')
     return reply.send(datos)
@@ -90,7 +90,7 @@ export const registrosController = {
 
   async reportePdf(request: FastifyRequest, reply: FastifyReply) {
     const { id } = registroIdParamSchema.parse(request.params)
-    const { pdf, obraCodigo } = await registrosService.generarReportePdf(id)
+    const { pdf, obraCodigo } = await registrosService.generarReportePdf(id, alcanceDe(request))
     reply.header('Content-Type', 'application/pdf')
     reply.header('Content-Disposition', `inline; filename="registro-${obraCodigo}-${id}.pdf"`)
     return reply.send(pdf)

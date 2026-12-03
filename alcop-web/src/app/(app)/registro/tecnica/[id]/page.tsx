@@ -16,6 +16,7 @@ export default function RegistroTecnicoDetallePage({ params }: { params: Promise
         listKey: 'registros-tecnica',
         fechaLabel: 'Fecha de aplicación',
         sinPreguntasAyuda: 'Agrega preguntas al formulario en Formularios.',
+        corregible: true,
       }}
     />
   )

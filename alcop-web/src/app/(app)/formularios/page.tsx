@@ -46,6 +46,8 @@ interface Formulario {
   requiereObra: boolean
   activo: boolean
   preguntas: number
+  /** Versión vigente de la familia (formularios-dinamicos.md §15). */
+  version: number
   creadoEn: string
 }
 
@@ -125,7 +127,16 @@ export default function FormulariosPage() {
   type Fila = (typeof rows)[number]
   const columnasMovil: ColumnaTarjeta<Fila>[] = [
     { key: 'nombre', header: 'Formulario', render: (r) => r.nombre },
-    { key: 'codigo', header: 'Código', render: (r) => <span className="font-mono text-xs">{r.codigo}</span> },
+    {
+      key: 'codigo',
+      header: 'Código',
+      render: (r) => (
+        <span className="font-mono text-xs">
+          {r.codigo}
+          {r.version > 1 ? <span className="ml-1.5 rounded bg-muted px-1.5 py-0.5 font-sans text-[10px] font-semibold text-muted-foreground">v{r.version}</span> : null}
+        </span>
+      ),
+    },
     { key: 'area', header: 'Área', render: (r) => r.areaNombre },
     { key: 'categoria', header: 'Categoría', render: (r) => r.categoriaNombre },
     { key: 'preguntas', header: 'Preguntas', render: (r) => r.preguntas },

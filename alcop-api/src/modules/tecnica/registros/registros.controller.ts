@@ -7,6 +7,7 @@ import { calidadImagenSchema } from '../../prevencion/visitas/visitas.schema.js'
 import {
   aplicarFormularioSchema,
   cerrarRegistroSchema,
+  corregirRespuestaSchema,
   fotoIdParamSchema,
   guardarRespuestasSchema,
   listarRegistrosQuerySchema,
@@ -30,12 +31,12 @@ export const registrosTecnicaController = {
 
   async listar(request: FastifyRequest, reply: FastifyReply) {
     const { page, limit, obraId, estado } = listarRegistrosQuerySchema.parse(request.query)
-    return reply.send(await service.listar({ page, limit }, obraId, estado))
+    return reply.send(await service.listar({ page, limit }, obraId, estado, alcanceDe(request)))
   },
 
   async obtener(request: FastifyRequest, reply: FastifyReply) {
     const { id } = registroIdParamSchema.parse(request.params)
-    return reply.send(await service.obtener(id))
+    return reply.send(await service.obtener(id, alcanceDe(request)))
   },
 
   async guardar(request: FastifyRequest, reply: FastifyReply) {
@@ -62,9 +63,27 @@ export const registrosTecnicaController = {
     return reply.status(r.nuevo ? 201 : 200).send(r.data)
   },
 
+  /** Corrección No cumple → Cumple (multipart: observacion + imagen opcional). */
+  async corregir(request: FastifyRequest, reply: FastifyReply) {
+    const actor = alcanceDe(request)
+    const { id, preguntaId } = preguntaParamSchema.parse(request.params)
+    const { campos, archivo } = await parseMultipart(request)
+    const data = corregirRespuestaSchema.parse(campos)
+    const calidad: CalidadImagen | null = campos.calidad ? calidadImagenSchema.parse(campos.calidad) : null
+    return reply.send(await service.corregir(id, preguntaId, data, archivo, calidad, actor))
+  },
+
+  async descargarFotoCorreccion(request: FastifyRequest, reply: FastifyReply) {
+    const { fotoId } = fotoIdParamSchema.parse(request.params)
+    const { datos, mimetype } = await service.descargarFotoCorreccion(fotoId, alcanceDe(request))
+    reply.header('Content-Type', mimetype)
+    reply.header('Cache-Control', 'private, max-age=86400')
+    return reply.send(datos)
+  },
+
   async descargarFoto(request: FastifyRequest, reply: FastifyReply) {
     const { fotoId } = fotoIdParamSchema.parse(request.params)
-    const { datos, mimetype } = await service.descargarFoto(fotoId)
+    const { datos, mimetype } = await service.descargarFoto(fotoId, alcanceDe(request))
     reply.header('Content-Type', mimetype)
     reply.header('Cache-Control', 'private, max-age=86400')
     return reply.send(datos)
@@ -79,7 +98,7 @@ export const registrosTecnicaController = {
 
   async reportePdf(request: FastifyRequest, reply: FastifyReply) {
     const { id } = registroIdParamSchema.parse(request.params)
-    const { pdf, obraCodigo } = await service.generarReportePdf(id)
+    const { pdf, obraCodigo } = await service.generarReportePdf(id, alcanceDe(request))
     reply.header('Content-Type', 'application/pdf')
     reply.header('Content-Disposition', `inline; filename="registro-tecnico-${obraCodigo}-${id}.pdf"`)
     return reply.send(pdf)

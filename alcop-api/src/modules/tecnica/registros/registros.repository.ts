@@ -1,4 +1,4 @@
-import { Prisma, type OrigenRegistro } from '@prisma/client'
+import { Prisma, type CalidadImagen, type OrigenRegistro } from '@prisma/client'
 import { prisma } from '../../../lib/prisma.js'
 import type { PaginationQuery } from '../../../shared/pagination.js'
 import { toPrismaRange } from '../../../shared/pagination.js'
@@ -17,6 +17,16 @@ const esRegistroTecnico = {
   formulario: { area: { codigo: 'TECNICA' } },
   obra: { eliminadoEn: null },
 } satisfies Prisma.RespuestaFormularioWhereInput
+
+/** Respuestas No cumple (≥ 1 en un registro cerrado = Objetado). */
+const noCumpleArgs = { where: { valorCheckbox: 'NO_CUMPLE' }, select: { id: true }, take: 1 } as const
+
+/** Filtro por estado del listado (Docs/objetados-y-lotes.md §3). */
+function whereEstado(estado: EstadoRegistroTecnico): Prisma.RespuestaFormularioWhereInput {
+  if (estado === 'EN_PROGRESO') return { estado: 'BORRADOR' }
+  const noCumple = { some: { valorCheckbox: 'NO_CUMPLE' } }
+  return estado === 'OBJETADO' ? { estado: 'CERRADO', respuestas: noCumple } : { estado: 'CERRADO', NOT: { respuestas: noCumple } }
+}
 
 const respuestaSelect = {
   preguntaId: true,
@@ -60,22 +70,34 @@ export const registrosTecnicaRepository = {
   /** Formularios técnicos que se pueden aplicar: activos y con preguntas. */
   async formulariosAplicables() {
     return prisma.formulario.findMany({
-      where: { eliminadoEn: null, activo: true, area: { codigo: 'TECNICA' }, preguntas: { some: {} } },
+      where: { eliminadoEn: null, activo: true, vigente: true, area: { codigo: 'TECNICA' }, preguntas: { some: {} } },
       orderBy: { codigo: 'asc' },
       select: { id: true, codigo: true, nombre: true },
     })
   },
 
-  async formularioAplicable(formularioId: number) {
-    return prisma.formulario.findFirst({
-      where: { id: formularioId, eliminadoEn: null, activo: true, area: { codigo: 'TECNICA' }, preguntas: { some: {} } },
+  async formularioAplicable(formularioId: number, db: DbClient = prisma) {
+    return db.formulario.findFirst({
+      where: { id: formularioId, eliminadoEn: null, activo: true, vigente: true, area: { codigo: 'TECNICA' }, preguntas: { some: {} } },
       select: { id: true },
     })
   },
 
+  /**
+   * Borrador abierto de la obra para ese formulario, de **cualquier versión** de su
+   * familia (formularios-dinamicos.md §15.2: lo pendiente se completa en su versión).
+   */
   async borradorAbierto(obraId: number, formularioId: number) {
+    const f = await prisma.formulario.findUnique({ where: { id: formularioId }, select: { familiaId: true } })
+    const familiaId = f?.familiaId ?? formularioId
     return prisma.respuestaFormulario.findFirst({
-      where: { ...esRegistroTecnico, obraId, formularioId, estado: 'BORRADOR' },
+      where: {
+        ...esRegistroTecnico,
+        obraId,
+        estado: 'BORRADOR',
+        formulario: { area: { codigo: 'TECNICA' }, OR: [{ id: familiaId }, { familiaId }] },
+      },
+      orderBy: { id: 'asc' },
       select: { id: true },
     })
   },
@@ -88,19 +110,27 @@ export const registrosTecnicaRepository = {
     capturadoEn: Date | null
     origen: OrigenRegistro
   }) {
-    return prisma.respuestaFormulario.create({
-      data: {
-        obraId: data.obraId,
-        formularioId: data.formularioId,
-        usuarioId: data.usuarioId,
-        clienteId: data.clienteId,
-        capturadoEn: data.capturadoEn,
-        origen: data.origen,
-        // La fecha de aplicación es la de captura cuando se aplicó sin conexión.
-        ...(data.capturadoEn ? { fechaHora: data.capturadoEn } : {}),
-        creadoPor: data.usuarioId,
-      },
-      select: { id: true },
+    // En tx con el formulario en modo compartido (QA-VF-001): mientras se crea el
+    // registro nadie cambia la estructura del formulario ni crea una versión nueva;
+    // dentro del lock se revalida que siga aplicable (vigente, activo, con preguntas).
+    // Devuelve null si dejó de serlo.
+    return prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Formulario" WHERE id = ${data.formularioId} FOR SHARE`
+      if (!(await this.formularioAplicable(data.formularioId, tx))) return null
+      return tx.respuestaFormulario.create({
+        data: {
+          obraId: data.obraId,
+          formularioId: data.formularioId,
+          usuarioId: data.usuarioId,
+          clienteId: data.clienteId,
+          capturadoEn: data.capturadoEn,
+          origen: data.origen,
+          // La fecha de aplicación es la de captura cuando se aplicó sin conexión.
+          ...(data.capturadoEn ? { fechaHora: data.capturadoEn } : {}),
+          creadoPor: data.usuarioId,
+        },
+        select: { id: true },
+      })
     })
   },
 
@@ -127,11 +157,7 @@ export const registrosTecnicaRepository = {
   },
 
   async listar(pagination: PaginationQuery, obraId: number, estado: EstadoRegistroTecnico | undefined) {
-    const where: Prisma.RespuestaFormularioWhereInput = {
-      ...esRegistroTecnico,
-      obraId,
-      ...(estado ? { estado: estado === 'COMPLETADO' ? 'CERRADO' : 'BORRADOR' } : {}),
-    }
+    const where: Prisma.RespuestaFormularioWhereInput = { ...esRegistroTecnico, obraId, ...(estado ? whereEstado(estado) : {}) }
     const { skip, take } = toPrismaRange(pagination)
     const [rows, total] = await prisma.$transaction([
       prisma.respuestaFormulario.findMany({
@@ -147,6 +173,7 @@ export const registrosTecnicaRepository = {
           obra: obraSelect,
           formulario: { select: { id: true, codigo: true, nombre: true } },
           usuario: { select: { nombre: true } },
+          respuestas: noCumpleArgs,
         },
       }),
       prisma.respuestaFormulario.count({ where }),
@@ -173,7 +200,20 @@ export const registrosTecnicaRepository = {
         respuestas: {
           select: {
             ...respuestaSelect,
+            id: true,
             fotos: { orderBy: { orden: 'asc' as const }, select: { id: true, mimetype: true, orden: true } },
+            correcciones: {
+              orderBy: { creadoEn: 'asc' as const },
+              select: {
+                id: true,
+                valorAnterior: true,
+                valorNuevo: true,
+                observacion: true,
+                creadoEn: true,
+                usuario: { select: { nombre: true } },
+                foto: { select: { id: true } },
+              },
+            },
           },
         },
       },
@@ -190,13 +230,24 @@ export const registrosTecnicaRepository = {
         actualizadoEn: true,
         fechaHora: true,
         fechaRevision: true,
-        obra: { select: { codigo: true, nombre: true } },
+        obra: { select: { id: true, codigo: true, nombre: true } },
         usuario: { select: { nombre: true } },
         formulario: { select: { codigo: true, nombre: true, preguntas: preguntaArgs } },
         respuestas: {
           select: {
             ...respuestaSelect,
             fotos: { orderBy: { orden: 'asc' as const }, select: { mimetype: true, data: { select: { datos: true } } } },
+            correcciones: {
+              orderBy: { creadoEn: 'asc' as const },
+              select: {
+                valorAnterior: true,
+                valorNuevo: true,
+                observacion: true,
+                creadoEn: true,
+                usuario: { select: { nombre: true } },
+                foto: { select: { mimetype: true, data: { select: { datos: true } } } },
+              },
+            },
           },
         },
       },
@@ -210,10 +261,51 @@ export const registrosTecnicaRepository = {
     return rows.length > 0
   },
 
+  /** Respuesta de una pregunta del registro (para corregirla). */
+  async respuestaDePregunta(tx: Prisma.TransactionClient, respuestaFormularioId: number, preguntaId: number) {
+    return tx.respuestaPregunta.findUnique({
+      where: { respuestaFormularioId_preguntaId: { respuestaFormularioId, preguntaId } },
+      select: { id: true, valorCheckbox: true },
+    })
+  },
+
+  /**
+   * Corrección No cumple → Cumple: traza + nuevo valor (+ foto opcional), en la transacción.
+   * No toca el registro (fechas y autor quedan igual — objetados-y-lotes.md R-4).
+   */
+  async crearCorreccion(
+    tx: Prisma.TransactionClient,
+    data: { respuestaPreguntaId: number; valorAnterior: string; valorNuevo: string; observacion: string; usuarioId: string },
+    foto: { mimetype: string; calidad: CalidadImagen; tamano: number; ancho: number | null; alto: number | null; datos: Buffer } | null,
+  ) {
+    const c = await tx.correccionRespuesta.create({ data, select: { id: true } })
+    await tx.respuestaPregunta.update({ where: { id: data.respuestaPreguntaId }, data: { valorCheckbox: data.valorNuevo } })
+    if (foto) {
+      const { datos, ...meta } = foto
+      await tx.correccionFoto.create({ data: { ...meta, correccionId: c.id, data: { create: { datos } } } })
+    }
+    return c
+  },
+
+  async buscarFotoCorreccion(fotoId: number) {
+    return prisma.correccionFoto.findFirst({
+      where: { id: fotoId, correccion: { respuestaPregunta: { respuestaFormulario: esRegistroTecnico } } },
+      select: {
+        mimetype: true,
+        data: { select: { datos: true } },
+        correccion: { select: { respuestaPregunta: { select: { respuestaFormulario: { select: { obraId: true } } } } } },
+      },
+    })
+  },
+
   async buscarFotoParaDescarga(fotoId: number) {
     return prisma.respuestaPreguntaFoto.findFirst({
       where: { id: fotoId, respuestaPregunta: { respuestaFormulario: esRegistroTecnico } },
-      select: { mimetype: true, data: { select: { datos: true } } },
+      select: {
+        mimetype: true,
+        data: { select: { datos: true } },
+        respuestaPregunta: { select: { respuestaFormulario: { select: { obraId: true } } } },
+      },
     })
   },
 

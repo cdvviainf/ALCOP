@@ -170,7 +170,7 @@ async function seedFormularios(areaPrevencionId: number, areaTecnicaId: number) 
   for (const d of defs) {
     const catId = await categoriaId(d.areaId, d.catCodigo)
     if (!catId) continue // la categoría de muestra no existe: se omite sin fallar
-    const existente = await prisma.formulario.findUnique({ where: { codigo: d.codigo } })
+    const existente = await prisma.formulario.findFirst({ where: { codigo: d.codigo } })
     if (!existente) {
       await prisma.formulario.create({
         data: { codigo: d.codigo, nombre: d.nombre, areaId: d.areaId, categoriaId: catId, creadoPor: 'seed' },

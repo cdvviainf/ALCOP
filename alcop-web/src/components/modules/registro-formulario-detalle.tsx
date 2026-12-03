@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Camera, FileText, Loader2, Lock, Save, X } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, Camera, CheckCircle2, FileText, Loader2, Lock, Save, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { mensajeErrorFoto, prepararFoto, SUBIDA_TIMEOUT_MS } from '@/lib/foto'
 
@@ -26,7 +26,8 @@ import {
 } from '@/components/ui/dialog'
 
 type TipoRespuesta = 'CHECKBOX' | 'SELECCION_MULTIPLE' | 'NUMERO' | 'TEXTO' | 'TEXTO_LARGO' | 'LOTE_UNIDAD'
-type EstadoRegistro = 'POR_APLICAR' | 'VIGENTE' | 'ATRASADO' | 'COMPLETADO'
+// Prevención: POR_APLICAR | VIGENTE | ATRASADO | COMPLETADO. Técnica: EN_PROGRESO | COMPLETADO | OBJETADO.
+type EstadoRegistro = string
 interface Me {
   esAdmin: boolean
   permisos: Record<string, string>
@@ -46,6 +47,17 @@ interface RespuestaPregunta {
   valorLoteUnidadId: number | null
   valorLoteUnidad: Unidad | null
   fotos: FotoResp[]
+  /** Correcciones No cumple → Cumple (solo Técnica — Docs/objetados-y-lotes.md). */
+  correcciones?: Correccion[]
+}
+interface Correccion {
+  id: number
+  valorAnterior: string
+  valorNuevo: string
+  observacion: string
+  fecha: string
+  usuario: string
+  fotoUrl: string | null
 }
 interface Unidad {
   id: number
@@ -134,6 +146,8 @@ export interface RegistroConfig {
   listKey: string
   fechaLabel: string
   sinPreguntasAyuda: string
+  /** Permite corregir No cumple → Cumple en registros cerrados (Técnica). */
+  corregible?: boolean
 }
 
 export function RegistroFormularioDetalle({ registroId, config }: { registroId: number; config: RegistroConfig }) {
@@ -154,9 +168,10 @@ export function RegistroFormularioDetalle({ registroId, config }: { registroId: 
   const [cerrarOpen, setCerrarOpen] = useState(false)
   const seededFor = useRef<number | null>(null)
 
-  // Semilla una sola vez por registro (no pisa ediciones tras recargar fotos).
+  // Semilla una sola vez por registro (no pisa ediciones tras recargar fotos). Cerrado
+  // es solo lectura: se re-siembra siempre (p. ej. tras una corrección).
   useEffect(() => {
-    if (reg && seededFor.current !== reg.id) {
+    if (reg && (seededFor.current !== reg.id || reg.cerrado)) {
       setAnswers(seed(reg))
       seededFor.current = reg.id
     }
@@ -252,7 +267,16 @@ export function RegistroFormularioDetalle({ registroId, config }: { registroId: 
             ) : null}
           </div>
 
-          {reg.cerrado ? (
+          {reg.cerrado && reg.estado === 'OBJETADO' ? (
+            <div className="flex items-start gap-2 rounded-lg border border-warn-bg bg-warn-bg/40 px-4 py-2.5 text-sm text-warn-fg">
+              <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+              <span>
+                <span className="font-semibold">Registro objetado:</span>{' '}
+                {reg.respuestas.filter((r) => r.valorCheckbox === 'NO_CUMPLE').length} respuesta(s) en No cumple.
+                {config.corregible && puedeEditarPerm ? ' Puedes corregirlas a Cumple con una observación.' : ''}
+              </span>
+            </div>
+          ) : reg.cerrado ? (
             <div className="rounded-lg border border-ok-bg bg-ok-bg/40 px-4 py-2.5 text-sm text-ok-fg">
               Registro completado. Solo lectura.
             </div>
@@ -278,6 +302,8 @@ export function RegistroFormularioDetalle({ registroId, config }: { registroId: 
                     pregunta={p}
                     valor={answers.get(p.id)}
                     fotos={r?.fotos ?? []}
+                    correcciones={r?.correcciones ?? []}
+                    puedeCorregir={!!config.corregible && puedeEditarPerm && reg.cerrado && r?.valorCheckbox === 'NO_CUMPLE'}
                     unidades={unidadesDe(reg.unidades, r?.valorLoteUnidad ?? null)}
                     editable={editable}
                     apiBase={apiBase}
@@ -339,6 +365,8 @@ function PreguntaCard({
   pregunta,
   valor,
   fotos,
+  correcciones,
+  puedeCorregir,
   unidades,
   editable,
   apiBase,
@@ -350,6 +378,8 @@ function PreguntaCard({
   pregunta: Pregunta
   valor: Valor | undefined
   fotos: FotoResp[]
+  correcciones: Correccion[]
+  puedeCorregir: boolean
   unidades: Unidad[]
   editable: boolean
   apiBase: string
@@ -359,6 +389,7 @@ function PreguntaCard({
 }) {
   const v = valor ?? VACIO
   const fileRef = useRef<HTMLInputElement>(null)
+  const [corregirOpen, setCorregirOpen] = useState(false)
 
   const subirFoto = useMutation({
     mutationFn: async (file: File) => {
@@ -536,12 +567,143 @@ function PreguntaCard({
             </div>
           </div>
         ) : null}
+
+        {/* Correcciones No cumple → Cumple (Técnica) */}
+        {puedeCorregir ? (
+          <Button variant="outline" size="sm" className="mt-3" onClick={() => setCorregirOpen(true)}>
+            <CheckCircle2 className="size-4" /> Corregir a Cumple
+          </Button>
+        ) : null}
+        {correcciones.length ? (
+          <div className="mt-3 space-y-2">
+            {correcciones.map((c) => (
+              <div key={c.id} className="rounded-lg border-l-4 border-ok-fg bg-ok-bg/30 px-3 py-2 text-sm">
+                <p className="font-medium text-foreground">
+                  Corregido de {etiquetaCheck(c.valorAnterior)} a {etiquetaCheck(c.valorNuevo)}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {fechaHora(c.fecha)} · {c.usuario}
+                </p>
+                <p className="mt-1 whitespace-pre-wrap text-foreground">{c.observacion}</p>
+                {c.fotoUrl ? (
+                  <a href={c.fotoUrl} target="_blank" rel="noreferrer">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={c.fotoUrl} alt="foto de la corrección" className="mt-2 size-20 rounded-md border border-border object-cover" />
+                  </a>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        ) : null}
       </div>
+
+      <Dialog open={corregirOpen} onOpenChange={setCorregirOpen}>
+        {corregirOpen ? (
+          <CorregirDialog
+            apiBase={apiBase}
+            registroId={registroId}
+            pregunta={pregunta}
+            onDone={() => {
+              setCorregirOpen(false)
+              onFotoChange()
+            }}
+            onCancel={() => setCorregirOpen(false)}
+          />
+        ) : null}
+      </Dialog>
     </div>
   )
 }
 
+const etiquetaCheck = (v: string) => CHECK_OPCIONES.find((o) => o.value === v)?.label ?? v
+const fechaHora = (iso: string) =>
+  new Intl.DateTimeFormat('es-CL', {
+    timeZone: 'America/Santiago',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(new Date(iso))
+
+/** Corrección No cumple → Cumple: observación obligatoria y foto opcional (objetados-y-lotes.md §5.1). */
+function CorregirDialog({
+  apiBase,
+  registroId,
+  pregunta,
+  onDone,
+  onCancel,
+}: {
+  apiBase: string
+  registroId: number
+  pregunta: Pregunta
+  onDone: () => void
+  onCancel: () => void
+}) {
+  const [observacion, setObservacion] = useState('')
+  const [foto, setFoto] = useState<File | null>(null)
+  const corregir = useMutation({
+    mutationFn: async () => {
+      const fd = new FormData()
+      fd.append('observacion', observacion.trim())
+      if (foto) fd.append('imagen', await prepararFoto(foto))
+      return api
+        .post(`${apiBase}/${registroId}/preguntas/${pregunta.id}/correcciones`, { body: fd, timeout: SUBIDA_TIMEOUT_MS })
+        .json()
+    },
+    onSuccess: () => {
+      toast.success('Respuesta corregida a Cumple.')
+      onDone()
+    },
+    onError: (err: Error) => toast.error(foto ? mensajeErrorFoto(err) : err.message || 'No se pudo corregir.'),
+  })
+  return (
+    <DialogContent>
+      <DialogHeader>
+        <DialogTitle>Corregir a Cumple</DialogTitle>
+        <DialogDescription>
+          La respuesta pasará de No cumple a Cumple. Queda registrado quién y cuándo lo corrigió; la observación es
+          obligatoria.
+        </DialogDescription>
+      </DialogHeader>
+      <div className="space-y-3">
+        <p className="text-sm text-muted-foreground">
+          <PreguntaTexto texto={pregunta.texto} />
+        </p>
+        <div className="space-y-1.5">
+          <Label htmlFor="obs-correccion">
+            Observación <span className="text-destructive">*</span>
+          </Label>
+          <textarea
+            id="obs-correccion"
+            value={observacion}
+            maxLength={2000}
+            rows={4}
+            onChange={(e) => setObservacion(e.target.value)}
+            placeholder="Qué se corrigió y cómo se verificó"
+            className="w-full resize-none rounded-lg border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/40"
+          />
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="foto-correccion">Foto (opcional)</Label>
+          <Input id="foto-correccion" type="file" accept="image/*" onChange={(e) => setFoto(e.target.files?.[0] ?? null)} />
+        </div>
+      </div>
+      <DialogFooter>
+        <Button variant="outline" onClick={onCancel}>
+          Cancelar
+        </Button>
+        <Button disabled={!observacion.trim() || corregir.isPending} onClick={() => corregir.mutate()}>
+          {corregir.isPending ? <Loader2 className="size-4 animate-spin" /> : <CheckCircle2 className="size-4" />}
+          Corregir a Cumple
+        </Button>
+      </DialogFooter>
+    </DialogContent>
+  )
+}
+
 function CerrarDialog({
+
   apiBase,
   registroId,
   onDone,

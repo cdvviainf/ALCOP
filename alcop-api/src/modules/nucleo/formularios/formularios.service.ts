@@ -3,6 +3,12 @@ import { BusinessError, ConflictError, ForbiddenError, NotFoundError } from '../
 import { paginate } from '../../../shared/pagination.js'
 import type { Paginated, PaginationQuery } from '../../../shared/pagination.js'
 import { formulariosRepository } from './formularios.repository.js'
+import {
+  MSJ_CON_REGISTROS_ELIMINAR,
+  MSJ_CON_REGISTROS_ESTRUCTURA,
+  MSJ_ELIMINAR_ANTERIOR,
+  MSJ_VERSION_ANTERIOR,
+} from './formularios.mensajes.js'
 import type { ActualizarFormularioInput, CrearFormularioInput } from './formularios.schema.js'
 import type { FormularioDetalleDTO, FormularioDTO, PreguntaDTO } from './formularios.types.js'
 
@@ -53,6 +59,9 @@ type FormularioRow = {
   requiereObra: boolean
   activo: boolean
   creadoEn: Date
+  version: number
+  vigente: boolean
+  familiaId: number | null
   area: { codigo: string; nombre: string }
   categoria: { nombre: string }
 }
@@ -84,16 +93,23 @@ function toDTO(row: FormularioRow, preguntasCount: number): FormularioDTO {
     activo: row.activo,
     preguntas: preguntasCount,
     creadoEn: row.creadoEn.toISOString(),
+    version: row.version,
+    vigente: row.vigente,
+    familiaId: row.familiaId ?? row.id,
   }
 }
 
-function detalleToDTO(
-  row: FormularioRow & { preguntas: PreguntaRow[]; _count: { respuestas: number } }
-): FormularioDetalleDTO {
+/** Detalle con la cuenta de registros vigentes (§15.1) y las versiones de su familia. */
+async function detalleToDTO(row: FormularioRow & { preguntas: PreguntaRow[] }): Promise<FormularioDetalleDTO> {
+  const [registros, versiones] = await Promise.all([
+    formulariosRepository.contarRegistrosVigentes(row.id),
+    formulariosRepository.versionesDeFamilia(row.familiaId ?? row.id),
+  ])
   return {
     ...toDTO(row, row.preguntas.length),
     preguntas: row.preguntas.map(preguntaToDTO),
-    tieneRespuestas: row._count.respuestas > 0,
+    tieneRespuestas: registros > 0,
+    versiones: versiones.map((v) => ({ id: v.id, version: v.version, vigente: v.vigente, creadoEn: v.creadoEn.toISOString() })),
   }
 }
 
@@ -116,13 +132,14 @@ export const formulariosService = {
     acceso: Acceso,
     q?: string,
     areaId?: number,
-    categoriaId?: number
+    categoriaId?: number,
+    soloVigentes = true
   ): Promise<Paginated<FormularioDTO>> {
     // Solo las áreas donde el solicitante tiene ≥ LECTURA (usuarios-perfiles.md §6).
     const codigosArea = (['PREVENCION', 'TECNICA'] as const).filter(
       (c) => nivelFormulariosDeArea(acceso, c) !== 'SIN_ACCESO'
     )
-    const { rows, total } = await formulariosRepository.listar(pagination, q, areaId, categoriaId, codigosArea)
+    const { rows, total } = await formulariosRepository.listar(pagination, q, areaId, categoriaId, codigosArea, soloVigentes)
     return paginate(
       rows.map((r) => toDTO(r, r._count.preguntas)),
       total,
@@ -137,7 +154,7 @@ export const formulariosService = {
     if (nivelFormulariosDeArea(acceso, row.area.codigo) === 'SIN_ACCESO') {
       throw new NotFoundError('Formulario', String(id))
     }
-    return detalleToDTO(row)
+    return await detalleToDTO(row)
   },
 
   async crear(data: CrearFormularioInput, acceso: Acceso, usuarioId: string): Promise<FormularioDetalleDTO> {
@@ -163,7 +180,7 @@ export const formulariosService = {
         },
         data.preguntas
       )
-      return detalleToDTO(row)
+      return await detalleToDTO(row)
     } catch (err) {
       if (esConflictoUnico(err)) throw new ConflictError(`Ya existe un formulario con el código ${data.codigo}.`)
       throw err
@@ -184,19 +201,26 @@ export const formulariosService = {
       await validarCategoria(data.categoriaId, existente.areaId)
     }
 
-    if (data.codigo && (await formulariosRepository.existeCodigo(data.codigo, id))) {
+    const familiaId = existente.familiaId ?? existente.id
+    if (data.codigo && (await formulariosRepository.existeCodigo(data.codigo, familiaId))) {
       throw new ConflictError(`Ya existe un formulario con el código ${data.codigo}.`)
     }
 
-    // Editar preguntas solo si el formulario NO tiene respuestas (§6): cambiar la
-    // estructura rompería las respuestas existentes.
-    if (data.preguntas) {
-      const respuestas = await formulariosRepository.contarRespuestas(id)
-      if (respuestas > 0) {
-        throw new ConflictError(
-          `No se pueden editar las preguntas: el formulario tiene ${respuestas} respuesta(s) registrada(s).`
-        )
-      }
+    // Una versión anterior queda congelada: solo el texto y el orden de sus preguntas (§15.3).
+    if (!existente.vigente) {
+      const otros = Object.keys(data).filter((k) => k !== 'textos' && k !== 'orden')
+      if (otros.length) throw new ConflictError(MSJ_VERSION_ANTERIOR)
+    }
+
+    // Con registros vigentes (en cualquier estado) no se agregan ni quitan preguntas ni
+    // se cambia su tipo: solo su texto (§15.1). Para lo demás, una versión nueva.
+    if (data.preguntas || data.preguntasNuevas) {
+      const registros = await formulariosRepository.contarRegistrosVigentes(id)
+      if (registros > 0) throw new ConflictError(MSJ_CON_REGISTROS_ESTRUCTURA(registros))
+    }
+    if (data.textos) {
+      const ids = new Set(existente.preguntas.map((p) => p.id))
+      if (data.textos.some((t) => !ids.has(t.id))) throw new NotFoundError('Pregunta', 'del formulario')
     }
 
     // Reordenar (formularios-dinamicos.md §14): `orden` cubre cada pregunta existente por id y cada nueva por
@@ -233,9 +257,13 @@ export const formulariosService = {
         },
         data.preguntas,
         data.preguntasNuevas,
-        data.orden
+        data.orden,
+        data.textos,
+        familiaId,
+        // Si se cambia algo más que texto/orden, dentro del lock se exige que siga vigente.
+        Object.keys(data).some((k) => k !== 'textos' && k !== 'orden')
       )
-      return detalleToDTO(row)
+      return await detalleToDTO(row)
     } catch (err) {
       if (esConflictoUnico(err)) throw new ConflictError('Ya existe un formulario con ese código.')
       throw err
@@ -246,14 +274,24 @@ export const formulariosService = {
     const existente = await formulariosRepository.buscarBasico(id)
     if (!existente) throw new NotFoundError('Formulario', String(id))
     exigirTotalEnArea(acceso, existente.area.codigo)
-    // Una plantilla con respuestas no se elimina — solo se desactiva (§6).
-    const respuestas = await formulariosRepository.contarRespuestas(id)
-    if (respuestas > 0) {
-      throw new ConflictError(
-        `No se puede eliminar: el formulario tiene ${respuestas} respuesta(s). Desactívalo en su lugar.`
-      )
-    }
+    // Solo la versión vigente (QA-VF-002); las anteriores conservan su historia.
+    if (!existente.vigente) throw new ConflictError(MSJ_ELIMINAR_ANTERIOR)
+    // Con registros vigentes (cualquier estado, salvo de agendamientos eliminados) no
+    // se elimina — solo se desactiva (§15.1). El repositorio lo revalida dentro del lock.
+    const registros = await formulariosRepository.contarRegistrosVigentes(id)
+    if (registros > 0) throw new ConflictError(MSJ_CON_REGISTROS_ELIMINAR(registros))
     await formulariosRepository.softDelete(id)
+  },
+
+  /** Crea la versión siguiente desde la vigente (§15.2) y devuelve su detalle. */
+  async nuevaVersion(id: number, acceso: Acceso, usuarioId: string): Promise<FormularioDetalleDTO> {
+    const existente = await formulariosRepository.buscarBasico(id)
+    if (!existente) throw new NotFoundError('Formulario', String(id))
+    exigirTotalEnArea(acceso, existente.area.codigo)
+    const nuevoId = await formulariosRepository.crearVersion(id, usuarioId)
+    if (!nuevoId) throw new NotFoundError('Formulario', String(id))
+    const row = await formulariosRepository.buscarPorId(nuevoId)
+    return detalleToDTO(row!)
   },
 
   async listarOpciones(q?: string): Promise<Array<{ id: number; codigo: string; nombre: string }>> {

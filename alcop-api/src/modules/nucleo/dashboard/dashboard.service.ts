@@ -1,8 +1,8 @@
 import type { AreaProgramacion, EstadoObra, NivelAcceso } from '@prisma/client'
 import type { AlcanceObras } from '../../../shared/obra-alcance.js'
 import { dashboardRepository, type EstadoRegistro } from './dashboard.repository.js'
-import { NotFoundError } from '../../../shared/errors.js'
-import type { VisitasMensualesDTO } from './dashboard.types.js'
+import { ForbiddenError, NotFoundError } from '../../../shared/errors.js'
+import type { EstadoRegistroLote, FormularioLoteDTO, LoteFilaDTO, LotesObraDTO, RegistrosMensualesDTO } from './dashboard.types.js'
 import type {
   AgendaItemDTO,
   AreaResumenDTO,
@@ -50,10 +50,11 @@ function porCategoria(catalogo: Catalogo, conteo: Map<number | null, number>, si
   return out
 }
 
-const vacios = (): EstadosRegistroDTO => ({ completados: 0, enProceso: 0, vencidos: 0, noIniciados: 0, total: 0 })
+const vacios = (): EstadosRegistroDTO => ({ completados: 0, objetados: 0, enProceso: 0, vencidos: 0, noIniciados: 0, total: 0 })
 
 function sumar(e: EstadosRegistroDTO, estado: EstadoRegistro, n = 1) {
   if (estado === 'COMPLETADO') e.completados += n
+  else if (estado === 'OBJETADO') e.objetados += n
   else if (estado === 'EN_PROCESO') e.enProceso += n
   else if (estado === 'VENCIDO') e.vencidos += n
   else e.noIniciados += n
@@ -63,15 +64,27 @@ function sumar(e: EstadosRegistroDTO, estado: EstadoRegistro, n = 1) {
 type ProgramadoTec = Awaited<ReturnType<typeof dashboardRepository.programadosTecnica>>[number]
 type RegistroTec = Awaited<ReturnType<typeof dashboardRepository.registrosTecnica>>[number]
 
+/** Estado de un registro técnico: cerrado con No cumple = OBJETADO. */
+const estadoCerrado = (r: { respuestas: unknown[] }): EstadoRegistro => (r.respuestas.length ? 'OBJETADO' : 'COMPLETADO')
+const fmtMes = (d: Date) => fmtDia.format(d).slice(0, 7)
+
+/** Unidad de conteo de Técnica: un formulario agendado o un registro directo sin agendamiento. */
+interface ItemTecnica {
+  obraId: number
+  estado: EstadoRegistro
+  /** Mes 'YYYY-MM': el del registro si tiene; si no, el del término del plazo. */
+  mes: string
+}
+
 /**
- * Estado de los registros técnicos por obra. El registro técnico es de aplicación
- * directa (no queda enlazado al agendamiento), así que se cruza por obra + formulario:
- * a cada formulario agendado le toca el primer registro libre hecho dentro de su
- * ventana (día de Santiago); si no hay, el primero hecho después del término
- * (cumplido con atraso). Los registros que no calzan con ningún agendamiento cuentan
- * por sí solos (CERRADO = completado, BORRADOR = en proceso).
+ * Estado de los registros técnicos. El registro técnico es de aplicación directa (no
+ * queda enlazado al agendamiento), así que se cruza por obra + formulario: a cada
+ * formulario agendado le toca el primer registro libre hecho dentro de su ventana
+ * (día de Santiago); si no hay, el primero hecho después del término (cumplido con
+ * atraso). Los registros que no calzan con ningún agendamiento cuentan por sí solos
+ * (CERRADO = completado u objetado, BORRADOR = en proceso).
  */
-function estadosTecnica(programados: ProgramadoTec[], registros: RegistroTec[], hoy: string) {
+function itemsTecnica(programados: ProgramadoTec[], registros: RegistroTec[], hoy: string): ItemTecnica[] {
   const grupos = new Map<string, { progs: Array<{ obraId: number; ini: string; fin: string }>; regs: Array<RegistroTec & { dia: string; usado: boolean }> }>()
   const grupo = (obraId: number, formularioId: number) => {
     const k = `${obraId}:${formularioId}`
@@ -82,16 +95,11 @@ function estadosTecnica(programados: ProgramadoTec[], registros: RegistroTec[], 
   for (const p of programados) {
     const ini = dia(p.fechaInicio ?? p.programacion.fecha)
     const fin = dia(p.fechaTermino ?? p.fechaInicio ?? p.programacion.fecha)
-    grupo(p.programacion.obraId, p.formularioId).progs.push({ obraId: p.programacion.obraId, ini, fin })
+    grupo(p.programacion.obraId, p.formulario.familiaId ?? p.formularioId).progs.push({ obraId: p.programacion.obraId, ini, fin })
   }
-  for (const r of registros) grupo(r.obraId, r.formularioId).regs.push({ ...r, dia: fmtDia.format(r.fechaHora), usado: false })
+  for (const r of registros) grupo(r.obraId, r.formulario.familiaId ?? r.formularioId).regs.push({ ...r, dia: fmtDia.format(r.fechaHora), usado: false })
 
-  const porObra = new Map<number, EstadosRegistroDTO>()
-  const de = (obraId: number) => {
-    let e = porObra.get(obraId)
-    if (!e) porObra.set(obraId, (e = vacios()))
-    return e
-  }
+  const items: ItemTecnica[] = []
   for (const g of grupos.values()) {
     g.progs.sort((a, b) => a.ini.localeCompare(b.ini) || a.fin.localeCompare(b.fin))
     g.regs.sort((a, b) => a.fechaHora.getTime() - b.fechaHora.getTime() || a.id - b.id)
@@ -115,12 +123,31 @@ function estadosTecnica(programados: ProgramadoTec[], registros: RegistroTec[], 
     g.progs.forEach((p, i) => {
       const r = asignado[i]
       const estado: EstadoRegistro =
-        r?.estado === 'CERRADO' ? 'COMPLETADO' : p.fin < hoy ? 'VENCIDO' : r ? 'EN_PROCESO' : 'NO_INICIADO'
-      sumar(de(p.obraId), estado)
+        r?.estado === 'CERRADO' ? estadoCerrado(r) : p.fin < hoy ? 'VENCIDO' : r ? 'EN_PROCESO' : 'NO_INICIADO'
+      items.push({ obraId: p.obraId, estado, mes: r ? fmtMes(r.fechaHora) : p.fin.slice(0, 7) })
     })
-    for (const r of g.regs) if (!r.usado) sumar(de(r.obraId), r.estado === 'CERRADO' ? 'COMPLETADO' : 'EN_PROCESO')
+    for (const r of g.regs) {
+      if (!r.usado) items.push({ obraId: r.obraId, estado: r.estado === 'CERRADO' ? estadoCerrado(r) : 'EN_PROCESO', mes: fmtMes(r.fechaHora) })
+    }
+  }
+  return items
+}
+
+/** Estados de Técnica por obra. */
+function estadosTecnica(programados: ProgramadoTec[], registros: RegistroTec[], hoy: string) {
+  const porObra = new Map<number, EstadosRegistroDTO>()
+  for (const it of itemsTecnica(programados, registros, hoy)) {
+    let e = porObra.get(it.obraId)
+    if (!e) porObra.set(it.obraId, (e = vacios()))
+    sumar(e, it.estado)
   }
   return porObra
+}
+
+/** Orden de peor a mejor del detalle por lote (§5.3): objetados, vencidos, no iniciados. */
+function compararLotes(a: LoteFilaDTO & { orden: number }, b: LoteFilaDTO & { orden: number }) {
+  if (!a.unidad !== !b.unidad) return a.unidad ? -1 : 1 // "Sin lote" al final
+  return b.objetados - a.objetados || b.vencidos - a.vencidos || b.noIniciados - a.noIniciados || a.orden - b.orden
 }
 
 /** Total sumando las obras. */
@@ -128,6 +155,7 @@ function totalDe(porObra: Map<number, EstadosRegistroDTO>): EstadosRegistroDTO {
   const t = vacios()
   for (const e of porObra.values()) {
     t.completados += e.completados
+    t.objetados += e.objetados
     t.enProceso += e.enProceso
     t.vencidos += e.vencidos
     t.noIniciados += e.noIniciados
@@ -284,45 +312,176 @@ export const dashboardService = {
     }
   },
 
-  /** Serie mensual de visitas por área; filtrable por una obra visible (si no, 404). */
-  async visitasMensuales(ctx: ContextoDashboard, meses: number, obraId?: number): Promise<VisitasMensualesDTO> {
-    const verTecnica = puede(ctx, ['TEC_INSPECCION'])
-    const verPrevencion = puede(ctx, ['PREV_INSPECCION'])
-
+  /**
+   * Registros por mes (Docs/objetados-y-lotes.md §5.2), con la misma unidad que la dona:
+   * Técnica total/completados/objetados/vencidos; Prevención total/vencidos. Filtrable
+   * por una obra visible (si no, 404).
+   */
+  async registrosMensuales(ctx: ContextoDashboard, meses: number, obraId?: number): Promise<RegistrosMensualesDTO> {
     const visibles = (await dashboardRepository.obrasVisibles(ctx.alcance)).map((o) => o.id)
     if (obraId !== undefined && !visibles.includes(obraId)) throw new NotFoundError('Obra', String(obraId))
     const ids = obraId !== undefined ? [obraId] : visibles
 
-    const [anio, mes] = fmtDia.format(new Date()).split('-').map(Number)
+    const hoy = fmtDia.format(new Date())
+    const [anio, mes] = hoy.split('-').map(Number)
     const lista: string[] = []
     for (let i = meses - 1; i >= 0; i--) {
       const d = new Date(Date.UTC(anio, mes - 1 - i, 1))
       lista.push(d.toISOString().slice(0, 7))
     }
     const desde = new Date(`${lista[0]}-01T00:00:00Z`)
+    const idx = new Map(lista.map((m, i) => [m, i]))
+    const ceros = () => lista.map(() => 0)
 
     const regTec = puede(ctx, ['TEC_REGISTROS', 'TEC_PROGRAMACION'])
     const regPrev = puede(ctx, ['PREV_REGISTROS', 'PREV_PROGRAMACION'])
-    // El mes de la visita es su `fecha` (día); el del registro, su fechaHora en Santiago.
-    // `desde` se corre un día atrás para no perder registros del 1° en hora local.
-    const desdeRegistro = new Date(desde.getTime() - 86_400_000)
-    const [tec, prev, rTec, rPrev] = await Promise.all([
-      verTecnica ? dashboardRepository.visitasTecnicasPorMes(ids, desde) : null,
-      verPrevencion ? dashboardRepository.visitasPrevencionPorMes(ids, desde) : null,
-      regTec ? dashboardRepository.registrosPorMes(ids, desdeRegistro, 'TECNICA') : null,
-      regPrev ? dashboardRepository.registrosPorMes(ids, desdeRegistro, 'PREVENCION') : null,
+    const [progTec, regsTec, prevRows] = await Promise.all([
+      regTec ? dashboardRepository.programadosTecnica(ids) : [],
+      regTec ? dashboardRepository.registrosTecnica(ids) : [],
+      regPrev ? dashboardRepository.registrosPrevencionPorMesEstado(ids, hoy, desde) : [],
     ])
-    const serie = (rows: Array<{ mes: string; n: number }> | null) => {
-      if (!rows) return null
-      const m = new Map(rows.map((r) => [r.mes, r.n]))
-      return lista.map((k) => m.get(k) ?? 0)
+
+    let tecnica: RegistrosMensualesDTO['tecnica'] = null
+    if (regTec) {
+      tecnica = { total: ceros(), completados: ceros(), objetados: ceros(), vencidos: ceros() }
+      for (const it of itemsTecnica(progTec, regsTec, hoy)) {
+        const i = idx.get(it.mes)
+        if (i === undefined) continue
+        tecnica.total[i]++
+        if (it.estado === 'COMPLETADO') tecnica.completados[i]++
+        else if (it.estado === 'OBJETADO') tecnica.objetados[i]++
+        else if (it.estado === 'VENCIDO') tecnica.vencidos[i]++
+      }
     }
-    return {
-      obraId: obraId ?? null,
-      meses: lista,
-      tecnica: serie(tec),
-      prevencion: serie(prev),
-      registros: { tecnica: serie(rTec), prevencion: serie(rPrev) },
+    let prevencion: RegistrosMensualesDTO['prevencion'] = null
+    if (regPrev) {
+      prevencion = { total: ceros(), vencidos: ceros() }
+      for (const r of prevRows) {
+        const i = idx.get(r.mes)
+        if (i === undefined) continue
+        prevencion.total[i] += r.n
+        if (r.estado === 'VENCIDO') prevencion.vencidos[i] += r.n
+      }
     }
+    return { obraId: obraId ?? null, meses: lista, tecnica, prevencion }
+  },
+
+  /**
+   * Detalle por lote de una obra visible (Docs/objetados-y-lotes.md §5.3). Unidad de
+   * conteo: formulario × unidad de lote. Requiere ver los registros técnicos.
+   */
+  async lotesDeObra(ctx: ContextoDashboard, obraId: number): Promise<LotesObraDTO> {
+    if (!puede(ctx, ['TEC_REGISTROS', 'TEC_PROGRAMACION'])) throw new ForbiddenError('No tienes acceso a los registros técnicos.')
+    const visibles = (await dashboardRepository.obrasVisibles(ctx.alcance)).map((o) => o.id)
+    const obra = visibles.includes(obraId) ? await dashboardRepository.obra(obraId) : null
+    if (!obra) throw new NotFoundError('Obra', String(obraId))
+    const hoy = fmtDia.format(new Date())
+
+    const [unidades, programados, registros] = await Promise.all([
+      dashboardRepository.unidadesDeObra(obraId),
+      dashboardRepository.programadosTecnica([obraId]),
+      dashboardRepository.registrosTecnicosConLote(obraId),
+    ])
+    const aplicables = await dashboardRepository.formulariosPorTipoLote([...new Set(unidades.map((u) => u.tipoLoteId))])
+
+    type Form = { id: number; codigo: string; nombre: string; familiaId: number | null }
+    // Familia de versiones (formularios-dinamicos.md §15): un registro de una versión
+    // anterior cuenta para el formulario aunque hoy esté vigente otra.
+    const fam = (f: { id: number; familiaId: number | null }) => f.familiaId ?? f.id
+    const formsPorTipo = new Map<number, Map<number, Form>>()
+    for (const t of aplicables) {
+      const m = formsPorTipo.get(t.tipoLoteId) ?? new Map<number, Form>()
+      for (const pf of t.procedimiento.formularios) m.set(fam(pf.formulario), pf.formulario)
+      formsPorTipo.set(t.tipoLoteId, m)
+    }
+    // Plazo vencido de un formulario en la obra: estaba agendado y todas sus ventanas terminaron.
+    const finPorForm = new Map<number, string>()
+    for (const p of programados) {
+      const fin = dia(p.fechaTermino ?? p.fechaInicio ?? p.programacion.fecha)
+      const k = p.formulario.familiaId ?? p.formularioId
+      if ((finPorForm.get(k) ?? '') < fin) finPorForm.set(k, fin)
+    }
+    const vencido = (formularioId: number) => {
+      const fin = finPorForm.get(formularioId)
+      return fin !== undefined && fin < hoy
+    }
+
+    // Registro más reciente por unidad × formulario (los registros vienen en orden de fecha).
+    type Reg = (typeof registros)[number]
+    const porUnidad = new Map<number | null, Map<number, Reg>>()
+    for (const r of registros) {
+      const unidadId = r.respuestas.find((x) => x.valorLoteUnidadId !== null)?.valorLoteUnidadId ?? null
+      const m = porUnidad.get(unidadId) ?? new Map<number, Reg>()
+      m.set(fam(r.formulario), r)
+      porUnidad.set(unidadId, m)
+    }
+    const estadoRegistro = (r: Reg): EstadoRegistroLote =>
+      r.estado === 'CERRADO'
+        ? r.respuestas.some((x) => x.valorCheckbox === 'NO_CUMPLE') ? 'OBJETADO' : 'COMPLETADO'
+        : vencido(fam(r.formulario)) ? 'VENCIDO' : 'EN_PROCESO'
+
+    const fila = (unidad: LoteFilaDTO['unidad'], forms: Map<number, Form>, regs: Map<number, Reg>, orden: number) => {
+      const todos = new Map(forms)
+      // La versión vigente (procedimientos) se muestra salvo que el registro sea de otra.
+      for (const [k, r] of regs) todos.set(k, r.formulario)
+      const formularios: FormularioLoteDTO[] = [...todos.values()]
+        .sort((a, b) => a.codigo.localeCompare(b.codigo))
+        .map((f) => {
+          const r = regs.get(fam(f))
+          return {
+            formulario: { id: f.id, codigo: f.codigo, nombre: f.nombre },
+            estado: r ? estadoRegistro(r) : vencido(fam(f)) ? 'VENCIDO' : 'NO_INICIADO',
+            registroId: r?.id ?? null,
+            fecha: r ? fmtDia.format(r.fechaHora) : null,
+            cerrado: r?.estado === 'CERRADO',
+          }
+        })
+      const n = (e: EstadoRegistroLote) => formularios.filter((f) => f.estado === e).length
+      return {
+        unidad,
+        completados: n('COMPLETADO'),
+        objetados: n('OBJETADO'),
+        enProceso: n('EN_PROCESO'),
+        vencidos: n('VENCIDO'),
+        noIniciados: n('NO_INICIADO'),
+        formularios,
+        orden,
+      }
+    }
+
+    const filas = unidades.map((u, i) =>
+      fila(
+        { id: u.id, descripcion: u.descripcion, tipoLote: u.tipoLote.nombre },
+        formsPorTipo.get(u.tipoLoteId) ?? new Map(),
+        porUnidad.get(u.id) ?? new Map(),
+        i
+      )
+    )
+    // Registros sin unidad (o de unidades ya eliminadas): fila "Sin lote". Sin unidad no se
+    // sabe si dos registros del mismo formulario son la misma aplicación: cuenta cada uno.
+    const vivas = new Set(unidades.map((u) => u.id))
+    const sueltos = registros.filter((r) => {
+      const u = r.respuestas.find((x) => x.valorLoteUnidadId !== null)?.valorLoteUnidadId ?? null
+      return u === null || !vivas.has(u)
+    })
+    if (sueltos.length) {
+      const formularios: FormularioLoteDTO[] = sueltos
+        .map((r) => ({ formulario: { id: r.formulario.id, codigo: r.formulario.codigo, nombre: r.formulario.nombre }, estado: estadoRegistro(r), registroId: r.id, fecha: fmtDia.format(r.fechaHora), cerrado: r.estado === 'CERRADO' }))
+        .sort((a, b) => a.formulario.codigo.localeCompare(b.formulario.codigo) || b.registroId - a.registroId)
+      const n = (e: EstadoRegistroLote) => formularios.filter((f) => f.estado === e).length
+      filas.push({
+        unidad: null,
+        completados: n('COMPLETADO'),
+        objetados: n('OBJETADO'),
+        enProceso: n('EN_PROCESO'),
+        vencidos: n('VENCIDO'),
+        noIniciados: 0,
+        formularios,
+        orden: filas.length,
+      })
+    }
+
+    filas.sort(compararLotes)
+    return { obra, hoy, lotes: filas.map(({ orden: _orden, ...f }) => f) }
   },
 }

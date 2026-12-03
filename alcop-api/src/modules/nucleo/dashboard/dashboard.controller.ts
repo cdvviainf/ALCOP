@@ -1,6 +1,6 @@
 import type { FastifyReply, FastifyRequest } from 'fastify'
 import { alcanceDe } from '../../../shared/obra-alcance.js'
-import { dashboardQuerySchema, visitasMensualesQuerySchema } from './dashboard.schema.js'
+import { dashboardQuerySchema, obraParamSchema, registrosMensualesQuerySchema } from './dashboard.schema.js'
 import { dashboardService } from './dashboard.service.js'
 
 /** Controlador thin (CLAUDE.md §12.5). */
@@ -11,9 +11,15 @@ export const dashboardController = {
     return reply.send(data)
   },
 
-  async visitasMensuales(request: FastifyRequest, reply: FastifyReply) {
-    const { obraId, meses } = visitasMensualesQuerySchema.parse(request.query)
+  async registrosMensuales(request: FastifyRequest, reply: FastifyReply) {
+    const { obraId, meses } = registrosMensualesQuerySchema.parse(request.query)
     const ctx = { alcance: alcanceDe(request), permisos: request.permisos ?? {} }
-    return reply.send(await dashboardService.visitasMensuales(ctx, meses, obraId))
+    return reply.send(await dashboardService.registrosMensuales(ctx, meses, obraId))
+  },
+
+  async lotesDeObra(request: FastifyRequest, reply: FastifyReply) {
+    const { obraId } = obraParamSchema.parse(request.params)
+    const ctx = { alcance: alcanceDe(request), permisos: request.permisos ?? {} }
+    return reply.send(await dashboardService.lotesDeObra(ctx, obraId))
   },
 }

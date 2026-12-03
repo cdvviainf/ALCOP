@@ -60,6 +60,8 @@ export const actualizarVisitaSchema = z
 
 export const finalizarVisitaSchema = z.object({
   resumenFinal: z.string().trim().min(1).nullable().optional(),
+  // Hora de término en la misma operación (app sin conexión — QA-OFF-APP-002).
+  horaTermino: horaSchema.optional(),
 })
 
 // Tipo de registro (tecnica.md §7): HALLAZGO exige tipo de hallazgo + comentario

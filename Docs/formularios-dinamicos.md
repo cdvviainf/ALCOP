@@ -209,3 +209,36 @@ model FormularioPermiso {
 - **API:** `PATCH /api/nucleo/formularios/:id` acepta `orden: Array<{ id } | { nueva }>`: la lista final completa, con cada pregunta existente por `id` y cada elemento de `preguntasNuevas` por su índice (`nueva`), exactamente una vez; si no, `422 ORDEN_INVALIDO`. Las nuevas pueden quedar intercaladas. Se aplica en una transacción con lock del formulario; si las preguntas cambiaron entre medio → `409`. Excluyente con `preguntas` (reemplazo completo, cuyo orden es el de la lista).
 - Reordenar no afecta respuestas (apuntan a la pregunta por id); registros, detalle y PDF muestran el orden nuevo.
 - **UI (builder):** con respuestas, las preguntas existentes siguen en solo lectura pero tienen flechas subir/bajar; las nuevas se pueden ubicar en cualquier posición. Sin respuestas, el comportamiento es el de siempre (reemplazo completo).
+
+## 15. Anexo — Versiones de formulario y bloqueo por registros (03-12-2026)
+
+> Pedido de Christian (03-12-2026). **Supersede el §12** (ya no se agregan preguntas a un formulario con registros: para cambiar la estructura se crea una versión nueva).
+
+### 15.1 Bloqueo por registros vigentes
+- **Registro vigente**: `RespuestaFormulario` del formulario en cualquier estado (borrador o cerrado), salvo los de un agendamiento eliminado.
+- Un formulario con registros vigentes **no se puede eliminar**, ni **agregar**, **eliminar** preguntas, ni cambiar su **tipo de respuesta**, obligatoriedad, fotos u opciones. Solo se puede **editar el texto** de cada pregunta (`PATCH` con `textos: [{ id, texto }]`) y **reordenarlas** (§14, no cambia respuestas). El nombre, categoría y estado activo del formulario se siguen editando.
+- Sin registros vigentes, el formulario se edita como siempre.
+
+### 15.2 Versiones
+- **Modelo:** `Formulario.version` (1, 2, …), `Formulario.familiaId` (id de la versión 1; `null` en la propia versión 1) y `Formulario.vigente` (solo la última versión viva de la familia). El código es el mismo en toda la familia: único por `(codigo, version)`.
+- **Nueva versión** (`POST /api/nucleo/formularios/:id/versiones`, TOTAL en Formularios del área): solo desde la versión **vigente**. En una transacción:
+  1. Clona el formulario (nombre, área, categoría, activo) y sus preguntas como versión `max + 1`, vigente; la anterior deja de ser vigente.
+  2. Los **agendamientos sin registro** (`FormularioProgramado` vivo sin `RespuestaFormulario`) de versiones anteriores pasan a la nueva: lo nuevo se llena con la última versión.
+  3. Los vínculos con **procedimientos** y los **permisos por usuario** se **mueven** a la nueva versión (no quedan en la anterior).
+- Como la versión nueva no tiene registros, se edita libremente (agregar, quitar y modificar preguntas) en el mismo editor.
+- **Registros pendientes** de una versión anterior (borradores, agendamientos ya iniciados) se siguen completando con **su** versión. Al aplicar un formulario técnico, si en la obra hay un borrador abierto de cualquier versión de la familia, se retoma ese.
+- **Eliminar:** solo la versión **vigente** (las anteriores responden 409) y solo si no tiene registros: la versión anterior vuelve a ser vigente y recibe de vuelta sus agendamientos sin registro, vínculos y permisos.
+- **Selectores** (aplicar formulario técnico, calendario, procedimientos, paquete de la app): solo versiones vigentes.
+- **Listado de Formularios**: muestra las vigentes con su número de versión; el detalle lista las versiones de la familia (las anteriores en solo lectura).
+- **Dashboard**: los cruces agendamiento↔registro y el detalle por lote agrupan por familia (un registro de la versión 1 cuenta para el formulario aunque hoy esté vigente la 2).
+
+### 15.3 Decisiones confirmadas por Christian (03-12-2026)
+- Con registros vigentes se puede **reordenar** las preguntas (§14) y editar su texto; **no** se pueden agregar ni quitar.
+- Una **versión anterior** solo admite cambiar el **texto y el orden** de sus preguntas.
+- Al crear la versión, los agendamientos sin iniciar se mueven a la nueva; los ya iniciados quedan en la anterior.
+
+### 15.4 Correcciones QA (03-12-2026)
+- **QA-VF-001:** las reglas se revalidan dentro de la transacción con la fila del `Formulario` bloqueada (`FOR UPDATE`): editar estructura, eliminar y crear versión. Crear registros toma la misma fila en modo compartido (`FOR SHARE`): aplicar un formulario técnico (revalida que siga vigente, activo y con preguntas) y la primera respuesta, foto o cierre de un agendamiento de Prevención (si entre medio se trasladó a otra versión, responde 409 y la app recarga).
+- **QA-VF-002:** solo se elimina la versión vigente.
+- **QA-VF-003:** los permisos por usuario se mueven a la versión vigente (no se copian).
+- **QA-VF-004:** en la web, el detalle de un formulario sin permiso TOTAL en Formularios del área muestra las preguntas en solo lectura, sin editor ni botón "Nueva versión".

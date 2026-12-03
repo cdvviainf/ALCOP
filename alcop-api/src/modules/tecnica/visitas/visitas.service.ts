@@ -1,3 +1,4 @@
+import { operacionClienteRepository } from '../../../shared/operacion-cliente.repository.js'
 import { encolarPush } from '../../alertas/push/push.queue.js'
 import { Prisma, type CalidadImagen, type EstadoVisita, type OrigenRegistro, type TipoRegistroHallazgo } from '@prisma/client'
 import { env } from '../../../config/env.js'
@@ -165,27 +166,33 @@ export const visitasService = {
       estado?: 'EN_CURSO' | 'FINALIZADA'
       orden: 'fecha' | 'obra' | 'inspector'
       dir: 'asc' | 'desc'
-    }
+    },
+    actor: AlcanceObras
   ): Promise<Paginated<VisitaDTO>> {
-    const { rows, total } = await visitasRepository.listar(pagination, opts)
+    if (opts.obraId) await obrasService.asegurarAcceso(actor, opts.obraId)
+    const { rows, total } = await visitasRepository.listar(pagination, opts, actor)
     return paginate(rows.map(toDTO), total, pagination)
   },
 
-  async listarInspectores(): Promise<Array<{ id: string; nombre: string }>> {
-    return visitasRepository.inspectores()
+  /** Solo inspectores con visitas en obras visibles para el actor (QA-OL-002). */
+  async listarInspectores(actor: AlcanceObras): Promise<Array<{ id: string; nombre: string }>> {
+    return visitasRepository.inspectores(actor)
   },
 
-  async obtener(id: number): Promise<VisitaDetalleDTO> {
+  /** Detalle. Con `actor` (lecturas desde la API) se valida el acceso a la obra (QA-OL-001). */
+  async obtener(id: number, actor?: AlcanceObras): Promise<VisitaDetalleDTO> {
     const row = await visitasRepository.buscarPorId(id)
     if (!row) throw new NotFoundError('Visita', String(id))
+    if (actor) await obrasService.asegurarAcceso(actor, row.obra.id)
     return detalleToDTO(row)
   },
 
   /** Genera el PDF del reporte de la visita (HTML→PDF, Docs/tecnica.md §5.5).
    *  Solo para visitas FINALIZADA: el reporte oficial se emite tras cerrar (QA-OLA-B-004). */
-  async generarReportePdf(id: number): Promise<{ pdf: Buffer; obraCodigo: string }> {
+  async generarReportePdf(id: number, actor: AlcanceObras): Promise<{ pdf: Buffer; obraCodigo: string }> {
     const data = await visitasRepository.reporteData(id)
     if (!data) throw new NotFoundError('Visita', String(id))
+    await obrasService.asegurarAcceso(actor, data.obra.id)
     if (data.estado !== 'FINALIZADA') {
       throw new ConflictError('El reporte solo está disponible una vez finalizada la visita.')
     }
@@ -279,7 +286,10 @@ export const visitasService = {
       if (sinFoto > 0) {
         throw new ConflictError(`No se puede finalizar: ${sinFoto} hallazgo(s) sin foto (los hallazgos requieren al menos una foto).`)
       }
-      const row = await visitasRepository.finalizar(id, data.resumenFinal ?? null, actualizadoPor, tx)
+      if (data.horaTermino && v.horaInicio && data.horaTermino < v.horaInicio) {
+        throw new BusinessError('VALIDATION_ERROR', 'La hora de término no puede ser anterior al inicio.', 422)
+      }
+      const row = await visitasRepository.finalizar(id, data.resumenFinal ?? null, actualizadoPor, tx, data.horaTermino)
       return detalleToDTO(row)
     })
     if (!yaFinalizada) encolarPush({ tipo: 'visita-finalizada', area: 'TECNICA', visitaId: id, actorId: actualizadoPor })
@@ -522,16 +532,30 @@ export const visitasService = {
   async fotoPorClienteId(clienteId: string | undefined, hallazgoId: number, actor: AlcanceObras): Promise<FotoDTO | null> {
     if (!clienteId) return null
     const f = await visitasRepository.buscarFotoPorClienteId(clienteId)
-    if (!f) return null
+    if (!f) {
+      // Ya se subió y después se borró: el reintento no la vuelve a crear (QA-OFF-API-009).
+      const borrada = await operacionClienteRepository.fotoEliminada(clienteId)
+      if (!borrada) return null
+      // Mismas validaciones que una foto viva (QA-OFF-API-003): padre, autor y acceso.
+      const ctx = borrada.contexto
+      if (!ctx || !(ctx.hallazgoId === hallazgoId)) throw new ConflictError('El identificador de la foto ya está en uso.')
+      asegurarMismoAutor(borrada.usuarioId, actor.usuarioId, 'de la foto')
+      await obrasService.asegurarAcceso(actor, ctx.obraId)
+      throw new NotFoundError('Foto', clienteId)
+    }
     if (f.hallazgoId !== hallazgoId) throw new ConflictError('El identificador de la foto ya está en uso.')
     asegurarMismoAutor(f.creadoPor, actor.usuarioId, 'de la foto')
     await obrasService.asegurarAcceso(actor, f.hallazgo.visita.obraId)
+    // Su hallazgo (o la visita, o la obra) se eliminó: lo creado ya no existe (QA-OFF-API-009).
+    const { hallazgo } = f
+    if (hallazgo.eliminadoEn || hallazgo.visita.eliminadoEn || hallazgo.visita.obra.eliminadoEn) throw new NotFoundError('Foto', clienteId)
     return fotoToDTO(f)
   },
 
-  async descargarFoto(fotoId: number): Promise<{ datos: Buffer; mimetype: string }> {
+  async descargarFoto(fotoId: number, actor: AlcanceObras): Promise<{ datos: Buffer; mimetype: string }> {
     const foto = await visitasRepository.buscarFotoParaDescarga(fotoId)
     if (!foto || !foto.data) throw new NotFoundError('Foto', String(fotoId))
+    await obrasService.asegurarAcceso(actor, foto.hallazgo.visita.obraId)
     return { datos: Buffer.from(foto.data.datos), mimetype: foto.mimetype }
   },
 

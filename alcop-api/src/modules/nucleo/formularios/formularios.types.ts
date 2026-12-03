@@ -26,12 +26,17 @@ export interface FormularioDTO {
   activo: boolean
   preguntas: number
   creadoEn: string
+  /** Versiones (§15): número, si es la vigente y la familia (id de la v1). */
+  version: number
+  vigente: boolean
+  familiaId: number
 }
 
 /** Detalle de un Formulario: incluye sus preguntas ordenadas. */
 export interface FormularioDetalleDTO extends Omit<FormularioDTO, 'preguntas'> {
   preguntas: PreguntaDTO[]
-  // Si ya tiene respuestas, las preguntas no se pueden editar (§6): el frontend
-  // bloquea su edición y solo envía metadata (QA-FD-003).
+  // Con registros vigentes solo se edita el texto de las preguntas (§15.1).
   tieneRespuestas: boolean
+  /** Versiones de la familia, de la más nueva a la más antigua. */
+  versiones: Array<{ id: number; version: number; vigente: boolean; creadoEn: string }>
 }

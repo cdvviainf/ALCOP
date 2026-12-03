@@ -155,7 +155,7 @@ export const procedimientosRepository = {
 
   async formularioActivo(formularioId: number) {
     return prisma.formulario.findFirst({
-      where: { id: formularioId, eliminadoEn: null, activo: true },
+      where: { id: formularioId, eliminadoEn: null, activo: true, vigente: true },
       select: { id: true },
     })
   },

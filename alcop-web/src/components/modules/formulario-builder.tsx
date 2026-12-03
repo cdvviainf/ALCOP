@@ -14,7 +14,6 @@ import { cn } from 'cn'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { PreguntaTexto } from '@/components/shared/pregunta-texto'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
   Select,
@@ -112,13 +111,16 @@ export function FormularioBuilder({
   initial,
   formularioId,
   preguntasEditables = true,
+  versionAnterior = false,
 }: {
   modo: 'crear' | 'editar'
   initial: BuilderValues
   formularioId?: number
-  /** Si false (el formulario ya tiene respuestas), las preguntas existentes no se
-   *  editan (§6); solo se pueden agregar preguntas nuevas al final (§12). */
+  /** Si false (el formulario tiene registros vigentes), solo se edita el texto de las
+   *  preguntas y su orden: nada de agregar, quitar ni cambiar el tipo (§15.1). */
   preguntasEditables?: boolean
+  /** Versión anterior (no vigente): solo el texto y el orden de sus preguntas (§15.3). */
+  versionAnterior?: boolean
 }) {
   const router = useRouter()
   const queryClient = useQueryClient()
@@ -201,27 +203,27 @@ export function FormularioBuilder({
         // Área y requiereObra son inmutables; `preguntas` solo si son editables
         // (no hay respuestas) — así desactivar un formulario con respuestas
         // envía solo metadata y no es rechazado (QA-FD-003).
-        const json: Record<string, unknown> = {
-          codigo: values.codigo,
-          nombre: values.nombre,
-          categoriaId: values.categoriaId,
-          activo: values.activo,
-        }
-        if (preguntasEditables) json.preguntas = preguntas
+        const json: Record<string, unknown> = versionAnterior
+          ? {}
+          : {
+              codigo: values.codigo,
+              nombre: values.nombre,
+              categoriaId: values.categoriaId,
+              activo: values.activo,
+            }
+        if (preguntasEditables && !versionAnterior) json.preguntas = preguntas
         else {
-          // Con respuestas: las existentes no se editan, pero se pueden reordenar y
-          // se pueden intercalar preguntas nuevas (formularios-dinamicos.md §12/§14).
-          const nuevas: typeof todas = []
-          const orden = values.preguntas.map((p, i) => {
-            if (p.preguntaId != null) return { id: p.preguntaId }
-            nuevas.push(todas[i])
-            return { nueva: nuevas.length - 1 }
-          })
+          // Con registros o en una versión anterior: solo el texto y el orden de las
+          // preguntas — formularios-dinamicos.md §14/§15.
+          const textoInicial = new Map(initial.preguntas.map((p) => [p.preguntaId, p.texto]))
+          const textos = values.preguntas
+            .filter((p) => p.preguntaId != null && textoInicial.get(p.preguntaId) !== p.texto)
+            .map((p) => ({ id: p.preguntaId as number, texto: p.texto }))
+          if (textos.length) json.textos = textos
+          const orden = values.preguntas.map((p) => ({ id: p.preguntaId as number }))
           const ordenInicial = initial.preguntas.map((p) => p.preguntaId)
-          const cambioOrden =
-            nuevas.length > 0 || orden.some((o, i) => !('id' in o) || o.id !== ordenInicial[i])
-          if (nuevas.length) json.preguntasNuevas = nuevas
-          if (cambioOrden) json.orden = orden
+          if (orden.some((o, i) => o.id !== ordenInicial[i])) json.orden = orden
+          if (!Object.keys(json).length) return Promise.resolve(null)
         }
         return api.patch(`nucleo/formularios/${formularioId}`, { json }).json()
       }
@@ -270,12 +272,12 @@ export function FormularioBuilder({
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-1.5">
             <Label htmlFor="f-nombre">Nombre</Label>
-            <Input id="f-nombre" placeholder="Ej. Checklist EPP General" {...register('nombre')} />
+            <Input id="f-nombre" placeholder="Ej. Checklist EPP General" readOnly={versionAnterior} {...register('nombre')} />
             {errors.nombre?.message ? <p className="text-xs text-destructive">{errors.nombre.message}</p> : null}
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="f-codigo">Código</Label>
-            <Input id="f-codigo" placeholder="Ej. SSOMA-E-001" {...register('codigo')} />
+            <Input id="f-codigo" placeholder="Ej. SSOMA-E-001" readOnly={versionAnterior} {...register('codigo')} />
             {errors.codigo?.message ? <p className="text-xs text-destructive">{errors.codigo.message}</p> : null}
           </div>
           <div className="space-y-1.5">
@@ -381,7 +383,7 @@ export function FormularioBuilder({
         </div>
         {/* La plantilla nace activa (§5.1) y siempre ligada a obra (§6): el estado
             solo se expone en edición; requiereObra no es configurable en Etapa 1. */}
-        {modo === 'editar' ? (
+        {modo === 'editar' && !versionAnterior ? (
           <Controller
             name="activo"
             control={control}
@@ -399,20 +401,26 @@ export function FormularioBuilder({
       <section className="space-y-4">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-bold text-foreground">Preguntas</h2>
-          <Button type="button" variant="outline" size="sm" onClick={agregarPregunta}>
-            <Plus className="size-4" />
-            Agregar pregunta
-          </Button>
+          {preguntasEditables && !versionAnterior ? (
+            <Button type="button" variant="outline" size="sm" onClick={agregarPregunta}>
+              <Plus className="size-4" />
+              Agregar pregunta
+            </Button>
+          ) : null}
         </div>
         {typeof errors.preguntas?.message === 'string' ? (
           <p className="text-xs text-destructive">{errors.preguntas.message}</p>
         ) : null}
 
-        {!preguntasEditables ? (
+        {versionAnterior ? (
+          <p className="rounded-lg bg-muted px-4 py-3 text-xs font-medium text-muted-foreground">
+            Es una versión anterior: los registros pendientes se siguen completando con ella. Solo se puede cambiar el
+            texto y el orden de sus preguntas.
+          </p>
+        ) : !preguntasEditables ? (
           <p className="rounded-lg bg-warn-bg px-4 py-3 text-xs font-medium text-warn-fg">
-            Este formulario ya tiene respuestas registradas: sus preguntas actuales no se pueden modificar, pero puedes
-            cambiarlas de orden con las flechas y agregar preguntas nuevas. Las respuestas anteriores quedarán sin
-            respuesta en las nuevas.
+            Este formulario tiene registros: solo puedes corregir el texto de las preguntas y su orden. Para agregar,
+            quitar o cambiar preguntas, crea una <b>nueva versión</b> (arriba).
           </p>
         ) : null}
 
@@ -420,14 +428,20 @@ export function FormularioBuilder({
           {fields.map((f, i) => {
             const tipo = preguntas?.[i]?.tipoRespuesta
             const errP = errors.preguntas?.[i]
-            if (!preguntasEditables && preguntas?.[i]?.preguntaId != null) {
+            if ((!preguntasEditables || versionAnterior) && preguntas?.[i]?.preguntaId != null) {
               const p = preguntas[i]
               return (
                 <div key={f.id} className="flex items-start gap-3 rounded-lg border border-border bg-card px-4 py-3">
-                  <div className="min-w-0 flex-1">
-                    <div className="text-sm font-medium text-foreground">
-                      #{i + 1} · <PreguntaTexto texto={p.texto ?? ''} />
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold text-label">#{i + 1}</span>
+                      <Input
+                        id={`p-${i}-texto`}
+                        aria-label={`Texto de la pregunta ${i + 1}`}
+                        {...register(`preguntas.${i}.texto`)}
+                      />
                     </div>
+                    {errP?.texto?.message ? <p className="text-xs text-destructive">{errP.texto.message}</p> : null}
                     <div className="text-xs text-muted-foreground">
                       {TIPOS.find((t) => t.value === p.tipoRespuesta)?.label ?? p.tipoRespuesta}
                       {p.obligatoria ? ' · obligatoria' : ''}
@@ -563,10 +577,12 @@ export function FormularioBuilder({
               </div>
             )
           })}
-          <Button type="button" variant="outline" size="sm" onClick={agregarPregunta}>
-            <Plus className="size-4" />
-            Nueva pregunta
-          </Button>
+          {preguntasEditables && !versionAnterior ? (
+            <Button type="button" variant="outline" size="sm" onClick={agregarPregunta}>
+              <Plus className="size-4" />
+              Nueva pregunta
+            </Button>
+          ) : null}
         </div>
       </section>
 

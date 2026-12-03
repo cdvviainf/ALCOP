@@ -84,21 +84,21 @@ async function parseMultipartMulti(
 export const visitasController = {
   async listar(request: FastifyRequest, reply: FastifyReply) {
     const { page, limit, q, obraId, usuarioId, estado, orden, dir } = listarVisitasQuerySchema.parse(request.query)
-    return reply.send(await visitasService.listar({ page, limit }, { q, obraId, usuarioId, estado, orden, dir }))
+    return reply.send(await visitasService.listar({ page, limit }, { q, obraId, usuarioId, estado, orden, dir }, alcanceDe(request)))
   },
 
-  async listarInspectores(_request: FastifyRequest, reply: FastifyReply) {
-    return reply.send({ data: await visitasService.listarInspectores() })
+  async listarInspectores(request: FastifyRequest, reply: FastifyReply) {
+    return reply.send({ data: await visitasService.listarInspectores(alcanceDe(request)) })
   },
 
   async obtener(request: FastifyRequest, reply: FastifyReply) {
     const { id } = visitaIdParamSchema.parse(request.params)
-    return reply.send(await visitasService.obtener(id))
+    return reply.send(await visitasService.obtener(id, alcanceDe(request)))
   },
 
   async reportePdf(request: FastifyRequest, reply: FastifyReply) {
     const { id } = visitaIdParamSchema.parse(request.params)
-    const { pdf, obraCodigo } = await visitasService.generarReportePdf(id)
+    const { pdf, obraCodigo } = await visitasService.generarReportePdf(id, alcanceDe(request))
     reply.header('Content-Type', 'application/pdf')
     reply.header('Content-Disposition', `inline; filename="reporte-${obraCodigo}-visita-${id}.pdf"`)
     return reply.send(pdf)
@@ -178,7 +178,7 @@ export const visitasController = {
 
   async descargarFoto(request: FastifyRequest, reply: FastifyReply) {
     const { fotoId } = fotoIdParamSchema.parse(request.params)
-    const { datos, mimetype } = await visitasService.descargarFoto(fotoId)
+    const { datos, mimetype } = await visitasService.descargarFoto(fotoId, alcanceDe(request))
     reply.header('Content-Type', mimetype)
     reply.header('Cache-Control', 'private, max-age=86400')
     return reply.send(datos)

@@ -16,6 +16,8 @@ export default async function registrosTecnicaRoutes(app: FastifyInstance) {
   app.put('/registros/:id/respuestas', { preHandler: [requireAuth, editar], schema: { tags, summary: 'Guardar respuestas (parcial)' } }, c.guardar)
   app.post('/registros/:id/cerrar', { preHandler: [requireAuth, editar], schema: { tags, summary: 'Cerrar el registro' } }, c.cerrar)
   app.post('/registros/:id/preguntas/:preguntaId/fotos', { preHandler: [requireAuth, editar], schema: { tags, summary: 'Subir foto a una respuesta (multipart)' } }, c.agregarFoto)
+  app.post('/registros/:id/preguntas/:preguntaId/correcciones', { preHandler: [requireAuth, editar], schema: { tags, summary: 'Corregir No cumple → Cumple (multipart: observacion + imagen opcional)' } }, c.corregir)
+  app.get('/registros/correcciones/fotos/:fotoId', { preHandler: [requireAuth, leer], schema: { tags, summary: 'Descargar la foto de una corrección' } }, c.descargarFotoCorreccion)
   app.get('/registros/fotos/:fotoId', { preHandler: [requireAuth, leer], schema: { tags, summary: 'Descargar la imagen de una respuesta' } }, c.descargarFoto)
   app.delete('/registros/fotos/:fotoId', { preHandler: [requireAuth, editar], schema: { tags, summary: 'Quitar una foto de respuesta' } }, c.quitarFoto)
 }

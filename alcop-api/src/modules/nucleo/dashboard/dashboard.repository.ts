@@ -2,7 +2,7 @@ import type { AreaProgramacion } from '@prisma/client'
 import { prisma } from '../../../lib/prisma.js'
 import { whereObrasVisibles, type AlcanceObras } from '../../../shared/obra-alcance.js'
 
-export type EstadoRegistro = 'COMPLETADO' | 'EN_PROCESO' | 'VENCIDO' | 'NO_INICIADO'
+export type EstadoRegistro = 'COMPLETADO' | 'OBJETADO' | 'EN_PROCESO' | 'VENCIDO' | 'NO_INICIADO'
 
 /**
  * Agregados del Dashboard (CLAUDE.md §12.2). Todo se acota a las obras visibles del
@@ -61,40 +61,31 @@ export const dashboardRepository = {
       GROUP BY 1, 2`
   },
 
-  /** Visitas por mes ('YYYY-MM') desde `desde` (día @ UTC medianoche, como se guarda `fecha`). */
-  async visitasTecnicasPorMes(obraIds: number[], desde: Date) {
-    if (!obraIds.length) return []
-    return prisma.$queryRaw<Array<{ mes: string; n: number }>>`
-      SELECT to_char(v.fecha, 'YYYY-MM') AS mes, COUNT(*)::int AS n
-      FROM "VisitaTecnica" v
-      WHERE v."eliminadoEn" IS NULL AND v.fecha >= ${desde} AND v."obraId" = ANY(${obraIds})
-      GROUP BY 1`
-  },
-
-  async visitasPrevencionPorMes(obraIds: number[], desde: Date) {
-    if (!obraIds.length) return []
-    return prisma.$queryRaw<Array<{ mes: string; n: number }>>`
-      SELECT to_char(v.fecha, 'YYYY-MM') AS mes, COUNT(*)::int AS n
-      FROM "VisitaPrevencion" v
-      WHERE v."eliminadoEn" IS NULL AND v.fecha >= ${desde} AND v."obraId" = ANY(${obraIds})
-      GROUP BY 1`
-  },
-
   /**
-   * Registros (RespuestaFormulario, borrador o cerrado) por mes ('YYYY-MM', hora de
-   * Santiago) de los formularios del área, desde `desde`.
+   * Prevención: formularios agendados por mes del día agendado ('YYYY-MM') × estado,
+   * desde `desde` (gráfico mensual de registros). Mismas reglas que el conteo por obra.
    */
-  async registrosPorMes(obraIds: number[], desde: Date, areaCodigo: 'TECNICA' | 'PREVENCION') {
+  async registrosPrevencionPorMesEstado(obraIds: number[], hoy: string, desde: Date) {
     if (!obraIds.length) return []
-    return prisma.$queryRaw<Array<{ mes: string; n: number }>>`
-      SELECT to_char(r."fechaHora" AT TIME ZONE 'America/Santiago', 'YYYY-MM') AS mes, COUNT(*)::int AS n
-      FROM "RespuestaFormulario" r
-      JOIN "Formulario" f ON f.id = r."formularioId"
-      JOIN "Area" a ON a.id = f."areaId"
-      WHERE a.codigo = ${areaCodigo}
-        AND r."fechaHora" >= ${desde}
-        AND r."obraId" = ANY(${obraIds})
-      GROUP BY 1`
+    return prisma.$queryRaw<Array<{ mes: string; estado: EstadoRegistro; n: number }>>`
+      SELECT to_char(p.fecha, 'YYYY-MM') AS mes,
+        CASE
+          WHEN r.estado = 'CERRADO' THEN 'COMPLETADO'
+          WHEN p.fecha < ${hoy}::date THEN 'VENCIDO'
+          WHEN r.id IS NOT NULL THEN 'EN_PROCESO'
+          ELSE 'NO_INICIADO'
+        END AS estado,
+        COUNT(*)::int AS n
+      FROM "FormularioProgramado" fp
+      JOIN "ProgramacionPrevencion" p ON p.id = fp."programacionId"
+      JOIN "Formulario" f ON f.id = fp."formularioId"
+      LEFT JOIN "RespuestaFormulario" r ON r."formularioProgramadoId" = fp.id
+      WHERE fp."eliminadoEn" IS NULL AND p."eliminadoEn" IS NULL
+        AND p.area = 'PREVENCION'
+        AND (f."eliminadoEn" IS NULL OR r.estado = 'CERRADO')
+        AND p.fecha >= ${desde}
+        AND p."obraId" = ANY(${obraIds})
+      GROUP BY 1, 2`
   },
 
   async tiposHallazgo() {
@@ -187,6 +178,8 @@ export const dashboardRepository = {
       select: {
         id: true,
         formularioId: true,
+        // Familia de versiones (formularios-dinamicos.md §15): el cruce es por familia.
+        formulario: { select: { familiaId: true } },
         fechaInicio: true,
         fechaTermino: true,
         programacion: { select: { obraId: true, fecha: true } },
@@ -203,7 +196,67 @@ export const dashboardRepository = {
         formulario: { area: { codigo: 'TECNICA' } },
         obraId: { in: obraIds },
       },
-      select: { id: true, obraId: true, formularioId: true, estado: true, fechaHora: true },
+      select: {
+        id: true,
+        obraId: true,
+        formularioId: true,
+        formulario: { select: { familiaId: true } },
+        estado: true,
+        fechaHora: true,
+        // ≥ 1 No cumple en un registro cerrado = Objetado (Docs/objetados-y-lotes.md).
+        respuestas: { where: { valorCheckbox: 'NO_CUMPLE' }, select: { id: true }, take: 1 },
+      },
+    })
+  },
+
+  // ─── Detalle por lote (Docs/objetados-y-lotes.md §5.3) ─────────────────────
+  async obra(obraId: number) {
+    return prisma.obra.findFirst({ where: { id: obraId, eliminadoEn: null }, select: { id: true, codigo: true, nombre: true } })
+  },
+
+  /** Unidades de lote vivas de la obra, en orden de tipo de lote y correlativo. */
+  async unidadesDeObra(obraId: number) {
+    return prisma.loteUnidad.findMany({
+      where: { obraId, eliminadoEn: null },
+      select: { id: true, descripcion: true, correlativo: true, tipoLoteId: true, tipoLote: { select: { nombre: true, orden: true } } },
+      orderBy: [{ tipoLote: { orden: 'asc' } }, { tipoLoteId: 'asc' }, { correlativo: 'asc' }],
+    })
+  },
+
+  /** Formularios técnicos que aplican a cada tipo de lote (vía procedimientos activos). */
+  async formulariosPorTipoLote(tipoLoteIds: number[]) {
+    if (!tipoLoteIds.length) return []
+    return prisma.tipoLoteProcedimiento.findMany({
+      where: { tipoLoteId: { in: tipoLoteIds }, procedimiento: { activo: true, eliminadoEn: null } },
+      select: {
+        tipoLoteId: true,
+        procedimiento: {
+          select: {
+            formularios: {
+              where: { formulario: { eliminadoEn: null, area: { codigo: 'TECNICA' } } },
+              select: { formulario: { select: { id: true, codigo: true, nombre: true, familiaId: true } } },
+            },
+          },
+        },
+      },
+    })
+  },
+
+  /** Registros técnicos de la obra con su unidad de lote (respuesta "Unidad (Lote)"). */
+  async registrosTecnicosConLote(obraId: number) {
+    return prisma.respuestaFormulario.findMany({
+      where: { formularioProgramadoId: null, formulario: { area: { codigo: 'TECNICA' } }, obraId },
+      select: {
+        id: true,
+        estado: true,
+        fechaHora: true,
+        formulario: { select: { id: true, codigo: true, nombre: true, familiaId: true } },
+        respuestas: {
+          where: { OR: [{ valorLoteUnidadId: { not: null } }, { valorCheckbox: 'NO_CUMPLE' }] },
+          select: { valorLoteUnidadId: true, valorCheckbox: true },
+        },
+      },
+      orderBy: [{ fechaHora: 'asc' }, { id: 'asc' }],
     })
   },
 }

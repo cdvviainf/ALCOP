@@ -1,3 +1,4 @@
+import { operacionClienteRepository } from '../../../shared/operacion-cliente.repository.js'
 import { encolarPush } from '../../alertas/push/push.queue.js'
 import type { CalidadImagen } from '@prisma/client'
 import { env } from '../../../config/env.js'
@@ -90,9 +91,11 @@ export const registrosService = {
   async listar(
     pagination: PaginationQuery,
     obraId: number,
-    estado: EstadoRegistro | undefined
+    estado: EstadoRegistro | undefined,
+    actor: AlcanceObras
   ): Promise<Paginated<RegistroListaDTO>> {
     if (!(await registrosRepository.obraViva(obraId))) throw new NotFoundError('Obra', String(obraId))
+    await obrasService.asegurarAcceso(actor, obraId)
     const hoy = hoyStr()
     const { rows, total } = await registrosRepository.listar(pagination, obraId, estado, diaAUtc(hoy))
     const data: RegistroListaDTO[] = rows.map((r) => {
@@ -111,9 +114,11 @@ export const registrosService = {
     return paginate(data, total, pagination)
   },
 
-  async obtener(fpId: number): Promise<RegistroDetalleDTO> {
+  /** Detalle. Con `actor` (lecturas desde la API) se valida el acceso a la obra (QA-OL-001). */
+  async obtener(fpId: number, actor?: AlcanceObras): Promise<RegistroDetalleDTO> {
     const reg = await registrosRepository.buscarRegistro(fpId)
     if (!reg) throw new NotFoundError('Registro', String(fpId))
+    if (actor) await obrasService.asegurarAcceso(actor, reg.programacion.obra.id)
     // Opciones de las preguntas "Unidad (Lote)": solo las unidades de ESTA obra.
     const usaUnidad = reg.formulario.preguntas.some((p) => p.tipoRespuesta === 'LOTE_UNIDAD')
     const unidades = usaUnidad ? await registrosRepository.unidadesDeObra(reg.programacion.obra.id) : []
@@ -268,13 +273,27 @@ export const registrosService = {
   ): Promise<FotoRegistroDTO | null> {
     if (!clienteId) return null
     const f = await registrosRepository.buscarFotoPorClienteId(clienteId)
-    if (!f) return null
+    if (!f) {
+      // Ya se subió y después se borró: el reintento no la vuelve a crear (QA-OFF-API-009).
+      const borrada = await operacionClienteRepository.fotoEliminada(clienteId)
+      if (!borrada) return null
+      // Mismas validaciones que una foto viva (QA-OFF-API-003): padre, autor y acceso.
+      const ctx = borrada.contexto
+      if (!ctx || !(ctx.formularioProgramadoId === fpId && ctx.preguntaId === preguntaId)) throw new ConflictError('El identificador de la foto ya está en uso.')
+      asegurarMismoAutor(borrada.usuarioId, actor.usuarioId, 'de la foto')
+      await obrasService.asegurarAcceso(actor, ctx.obraId)
+      throw new NotFoundError('Foto', clienteId)
+    }
     const rp = f.respuestaPregunta
     if (rp.respuestaFormulario.formularioProgramadoId !== fpId || rp.preguntaId !== preguntaId) {
       throw new ConflictError('El identificador de la foto ya está en uso.')
     }
     asegurarMismoAutor(f.creadoPor, actor.usuarioId, 'de la foto')
     await obrasService.asegurarAcceso(actor, rp.respuestaFormulario.obraId)
+    // El agendamiento o la obra se eliminaron: lo creado ya no existe (QA-OFF-API-009).
+    if (rp.respuestaFormulario.formularioProgramado?.eliminadoEn || rp.respuestaFormulario.obra.eliminadoEn) {
+      throw new NotFoundError('Foto', clienteId)
+    }
     return { id: f.id, mimetype: f.mimetype, orden: f.orden, url: fotoUrl(f.id) }
   },
 
@@ -326,9 +345,10 @@ export const registrosService = {
     })
   },
 
-  async descargarFoto(fotoId: number): Promise<{ datos: Buffer; mimetype: string }> {
+  async descargarFoto(fotoId: number, actor: AlcanceObras): Promise<{ datos: Buffer; mimetype: string }> {
     const foto = await registrosRepository.buscarFotoParaDescarga(fotoId)
     if (!foto || !foto.data) throw new NotFoundError('Foto', String(fotoId))
+    await obrasService.asegurarAcceso(actor, foto.respuestaPregunta.respuestaFormulario.obraId)
     return { datos: Buffer.from(foto.data.datos), mimetype: foto.mimetype }
   },
 
@@ -351,9 +371,10 @@ export const registrosService = {
     })
   },
 
-  async generarReportePdf(fpId: number): Promise<{ pdf: Buffer; obraCodigo: string }> {
+  async generarReportePdf(fpId: number, actor: AlcanceObras): Promise<{ pdf: Buffer; obraCodigo: string }> {
     const data = await registrosRepository.reporteData(fpId)
     if (!data) throw new NotFoundError('Registro', String(fpId))
+    await obrasService.asegurarAcceso(actor, data.programacion.obra.id)
     if (data.respuesta?.estado !== 'CERRADO') {
       throw new ConflictError('El reporte solo está disponible para registros cerrados.')
     }

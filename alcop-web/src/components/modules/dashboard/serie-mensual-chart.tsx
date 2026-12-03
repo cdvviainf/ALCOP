@@ -9,7 +9,8 @@ import { cn } from 'cn'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 
-// Visitas y registros por mes de UN área (Técnica o Prevención), filtrable por obra.
+// Registros por mes y estado de UN área (Técnica o Prevención), filtrable por obra
+// (Docs/objetados-y-lotes.md §5.2: sin visitas).
 // SVG propio: sin librería de gráficos → render inmediato. Una sola escala Y.
 
 type Area = 'TECNICA' | 'PREVENCION'
@@ -17,9 +18,8 @@ type Area = 'TECNICA' | 'PREVENCION'
 interface SerieMensual {
   obraId: number | null
   meses: string[]
-  tecnica: number[] | null
-  prevencion: number[] | null
-  registros: { tecnica: number[] | null; prevencion: number[] | null }
+  tecnica: { total: number[]; completados: number[]; objetados: number[]; vencidos: number[] } | null
+  prevencion: { total: number[]; vencidos: number[] } | null
 }
 interface ObraOpcion {
   id: number
@@ -27,12 +27,12 @@ interface ObraOpcion {
   nombre: string
 }
 
-// Visitas en el color del área; registros en violeta (el mismo en ambos gráficos).
-const AREA: Record<Area, { nombre: string; campo: 'tecnica' | 'prevencion'; color: string }> = {
-  TECNICA: { nombre: 'Técnica', campo: 'tecnica', color: '#0284c7' },
-  PREVENCION: { nombre: 'Prevención', campo: 'prevencion', color: '#e0441b' },
+// Mismos colores que la dona de estados de registros.
+const AREA: Record<Area, { nombre: string }> = {
+  TECNICA: { nombre: 'Técnica' },
+  PREVENCION: { nombre: 'Prevención' },
 }
-const COLOR_REGISTROS = '#6a4cc2'
+const COLOR = { total: '#3d3a36', completados: '#1e7b34', objetados: '#e8820c', vencidos: '#d9412f' }
 
 const MES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic']
 const MES_LARGO = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre']
@@ -58,22 +58,36 @@ export function SerieMensualChart({ area, obras }: { area: Area; obras: ObraOpci
   const [verTabla, setVerTabla] = useState(false)
 
   const { data, isLoading, isFetching, isError } = useQuery({
-    queryKey: ['dashboard', 'visitas-mensuales', obra], // compartida por ambos gráficos
+    queryKey: ['dashboard', 'registros-mensuales', obra], // compartida por ambos gráficos
     queryFn: () =>
       api
-        .get('nucleo/dashboard/visitas-mensuales', { searchParams: obra === TODAS ? {} : { obraId: obra } })
+        .get('nucleo/dashboard/registros-mensuales', { searchParams: obra === TODAS ? {} : { obraId: obra } })
         .json<SerieMensual>(),
     placeholderData: keepPreviousData, // al filtrar se mantiene el gráfico anterior (sin parpadeo)
     staleTime: 60_000,
   })
 
   const series = useMemo(() => {
-    const defs = [
-      { key: 'visitas', nombre: 'Visitas', color: cfg.color, valores: data?.[cfg.campo] ?? null },
-      { key: 'registros', nombre: 'Registros', color: COLOR_REGISTROS, valores: data?.registros?.[cfg.campo] ?? null },
-    ]
-    return defs.flatMap((s) => (s.valores ? [{ ...s, valores: s.valores, total: s.valores.reduce((a, b) => a + b, 0) }] : []))
-  }, [data, cfg])
+    const tec = data?.tecnica
+    const prev = data?.prevencion
+    const defs =
+      area === 'TECNICA'
+        ? tec
+          ? [
+              { key: 'total', nombre: 'Totales', color: COLOR.total, valores: tec.total },
+              { key: 'completados', nombre: 'Completados', color: COLOR.completados, valores: tec.completados },
+              { key: 'objetados', nombre: 'Objetados', color: COLOR.objetados, valores: tec.objetados },
+              { key: 'vencidos', nombre: 'Vencidos', color: COLOR.vencidos, valores: tec.vencidos },
+            ]
+          : []
+        : prev
+          ? [
+              { key: 'total', nombre: 'Totales', color: COLOR.total, valores: prev.total },
+              { key: 'vencidos', nombre: 'Vencidos', color: COLOR.vencidos, valores: prev.vencidos },
+            ]
+          : []
+    return defs.map((s) => ({ ...s, total: s.valores.reduce((a, b) => a + b, 0) }))
+  }, [data, area])
 
   // Ancho real del contenedor → SVG nítido (texto sin escalar).
   // (callback ref: el contenedor aparece recién tras cargar o al volver de la tabla)
@@ -109,7 +123,7 @@ export function SerieMensualChart({ area, obras }: { area: Area; obras: ObraOpci
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="flex items-center gap-2 text-[17px] font-bold">
-            {cfg.nombre} · visitas y registros por mes
+            {cfg.nombre} · registros por mes
             {isFetching && !isLoading ? <Loader2 className="size-3.5 animate-spin text-muted-foreground" /> : null}
           </h2>
           <p className="text-sm text-muted-foreground">Últimos {n || 12} meses</p>

@@ -24,7 +24,7 @@ interface Opcion {
   codigo: string
   nombre: string
 }
-type Estado = 'EN_PROGRESO' | 'COMPLETADO'
+type Estado = 'EN_PROGRESO' | 'COMPLETADO' | 'OBJETADO'
 interface Registro {
   id: number
   fecha: string
@@ -43,12 +43,14 @@ const ESTADOS = [
   { value: TODOS, label: 'Todos' },
   { value: 'EN_PROGRESO', label: 'En progreso' },
   { value: 'COMPLETADO', label: 'Completado' },
+  { value: 'OBJETADO', label: 'Objetado' },
 ]
 const BADGE: Record<Estado, string> = {
   EN_PROGRESO: 'bg-primary/10 text-primary',
   COMPLETADO: 'bg-ok-bg text-ok-fg',
+  OBJETADO: 'bg-warn-bg text-warn-fg',
 }
-const LABEL: Record<Estado, string> = { EN_PROGRESO: 'En progreso', COMPLETADO: 'Completado' }
+const LABEL: Record<Estado, string> = { EN_PROGRESO: 'En progreso', COMPLETADO: 'Completado', OBJETADO: 'Objetado' }
 
 export default function RegistroTecnicoPage() {
   const router = useRouter()
@@ -118,7 +120,7 @@ export default function RegistroTecnicoPage() {
   )
   const accionesFila = (row: Fila) => (
     <>
-      {row.estado === 'COMPLETADO' ? (
+      {row.estado !== 'EN_PROGRESO' ? (
         <Button
           variant="ghost"
           size="icon-sm"

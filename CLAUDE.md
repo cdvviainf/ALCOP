@@ -215,7 +215,7 @@ alcop-web/
 | `00-entorno-general.md` | Borrador inicial | Convenciones transversales, visibilidad por perfil |
 | `00-mantenedores-requeridos.md` | **Cerrado** | Listado consolidado de catálogos (Area, CategoriaFormulario, NivelRiesgo, EtapaNido, RolObra, etc.) |
 | `usuarios-perfiles.md` | **Cerrado (v2 granular)** | Area, Usuario (esAdmin), Perfil + Funcion + PerfilPermiso, UsuarioObra |
-| `formularios-dinamicos.md` | **Cerrado** (+ anexo §11 "Unidad (Lote)", 26-11-2026) | CategoriaFormulario, Formulario, Pregunta, RespuestaFormulario, RespuestaPregunta, FormularioPermiso |
+| `formularios-dinamicos.md` | **Cerrado** (+ anexo §11 "Unidad (Lote)", 26-11-2026; §15 versiones y bloqueo por registros, 03-12-2026) | CategoriaFormulario, Formulario (+version, familiaId, vigente), Pregunta, RespuestaFormulario, RespuestaPregunta, FormularioPermiso |
 | `nucleo-compartido.md` | **Cerrado (v0.1)** + anexo Dashboard (11-11-2026) | Obra, UsuarioObra, ObraTitular; Dashboard (`GET /api/nucleo/dashboard`) |
 | `lotes-procedimientos.md` | **Cerrado (v0.1, 12-10-2026)** | TipoLote, Procedimiento (PDF), TipoLoteProcedimiento, ProcedimientoFormulario, ObraLote; cadena Obra→Lotes→Procedimientos→Formularios + derivación de formularios aplicables |
 | `prevencion.md` | **v0.1 (22-10-2026)** — Ola 1 (clasificación Categoría › Subcategoría) + Ola 2 (Visitas de Prevención) cerradas; AnalisisIA pendiente | SubcategoriaFormulario, VisitaPrevencion, HallazgoPrevencion; (pend.) AnalisisIA |
@@ -227,6 +227,7 @@ alcop-web/
 | `alertas.md` | Pendiente de spec | Notificación por obra (Administrador, Jefe de Terreno, Prevencionista) |
 | `app-movil.md` | **v0.1 (12-11-2026)** — Etapa 2 activa; pantallas de terreno (27-11) y push (29-11) implementadas | DispositivoPush (push, cola BullMQ `push` + recordatorio diario); pantallas de terreno sobre la API existente |
 | `app-movil-offline.md` | **v0.2 (03-12-2026)** — modo sin conexión aprobado (cambio de alcance; cobro por definir); Ola 1 API implementada | Local: SQLite (trabajo abierto + cola + fotos). API: `clienteId` idempotente, `capturadoEn`, parche de respuestas, `GET /api/movil/paquete` |
+| `objetados-y-lotes.md` | **v0.1 (03-12-2026)** — registro técnico Objetado (cerrado con No cumple), corrección a Cumple con traza; Dashboard con objetados, gráfico mensual solo de registros y detalle por lote | CorreccionRespuesta, CorreccionFoto(+Data); `GET /dashboard/registros-mensuales`, `GET /dashboard/obras/:id/lotes` |
 
 > Cada spec sigue el formato canónico de 10 secciones usado en FAS: Propósito, Actores, Glosario, Modelo de Datos, Flujos, Reglas, Validaciones, Estados, Integraciones, Pendientes.
 

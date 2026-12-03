@@ -15,8 +15,13 @@ export default async function dashboardRoutes(app: FastifyInstance) {
     dashboardController.obtener
   )
   app.get(
-    '/dashboard/visitas-mensuales',
-    { preHandler: [requireAuth], schema: { tags: ['nucleo'], summary: 'Visitas por mes (Técnica / Prevención), filtrable por obra' } },
-    dashboardController.visitasMensuales
+    '/dashboard/registros-mensuales',
+    { preHandler: [requireAuth], schema: { tags: ['nucleo'], summary: 'Registros por mes y estado (Técnica / Prevención), filtrable por obra' } },
+    dashboardController.registrosMensuales
+  )
+  app.get(
+    '/dashboard/obras/:obraId/lotes',
+    { preHandler: [requireAuth], schema: { tags: ['nucleo'], summary: 'Avance de registros técnicos por lote de una obra' } },
+    dashboardController.lotesDeObra
   )
 }

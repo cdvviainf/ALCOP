@@ -151,7 +151,7 @@ export const programacionRepository = {
   /** Formulario activo del área (validación de lo agendable). Area.codigo = PREVENCION|TECNICA. */
   async formularioActivoDeArea(area: AreaProgramacion, formularioId: number, db: DbClient = prisma) {
     return db.formulario.findFirst({
-      where: { id: formularioId, eliminadoEn: null, activo: true, area: { codigo: area } },
+      where: { id: formularioId, eliminadoEn: null, activo: true, vigente: true, area: { codigo: area } },
       select: { id: true },
     })
   },
@@ -226,6 +226,7 @@ export const programacionRepository = {
       where: {
         eliminadoEn: null,
         activo: true,
+        vigente: true,
         area: { codigo: area },
         ...(q
           ? { OR: [{ nombre: { contains: q, mode: 'insensitive' } }, { codigo: { contains: q, mode: 'insensitive' } }] }

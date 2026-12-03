@@ -1,3 +1,5 @@
+import { operacionClienteRepository } from '../../../shared/operacion-cliente.repository.js'
+import { whereObrasVisibles, type AlcanceObras } from '../../../shared/obra-alcance.js'
 import type { CalidadImagen, OrigenRegistro, Prisma } from '@prisma/client'
 import { prisma } from '../../../lib/prisma.js'
 import type { PaginationQuery } from '../../../shared/pagination.js'
@@ -44,11 +46,14 @@ export const visitasRepository = {
       estado?: 'EN_CURSO' | 'FINALIZADA'
       orden: 'fecha' | 'obra' | 'inspector'
       dir: 'asc' | 'desc'
-    }
+    },
+    alcance: AlcanceObras
   ) {
     const { q, obraId, usuarioId, estado, orden, dir } = opts
     const where: Prisma.VisitaPrevencionWhereInput = {
       eliminadoEn: null,
+      // Solo obras con acceso (esAdmin ve todas) — QA-OL-001.
+      AND: [{ obra: whereObrasVisibles(alcance) }],
       ...(obraId ? { obraId } : {}),
       ...(usuarioId ? { usuarioId } : {}),
       ...(estado ? { estado } : {}),
@@ -68,9 +73,9 @@ export const visitasRepository = {
     return { rows, total }
   },
 
-  async inspectores() {
+  async inspectores(alcance: AlcanceObras) {
     const rows = await prisma.visitaPrevencion.findMany({
-      where: { eliminadoEn: null },
+      where: { eliminadoEn: null, obra: whereObrasVisibles(alcance) },
       distinct: ['usuarioId'],
       orderBy: { usuario: { nombre: 'asc' } },
       select: { usuario: { select: { id: true, nombre: true } } },
@@ -87,7 +92,7 @@ export const visitasRepository = {
     return prisma.visitaPrevencion.findFirst({
       where: { id, eliminadoEn: null },
       include: {
-        obra: { select: { codigo: true, nombre: true } },
+        obra: { select: { id: true, codigo: true, nombre: true } },
         usuario: { select: { nombre: true } },
         hallazgos: {
           where: { eliminadoEn: null },
@@ -182,10 +187,10 @@ export const visitasRepository = {
     })
   },
 
-  async finalizar(id: number, resumenFinal: string | null, actualizadoPor: string, db: DbClient = prisma) {
+  async finalizar(id: number, resumenFinal: string | null, actualizadoPor: string, db: DbClient = prisma, horaTermino?: string) {
     return db.visitaPrevencion.update({
       where: { id },
-      data: { estado: 'FINALIZADA', resumenFinal, actualizadoPor },
+      data: { estado: 'FINALIZADA', resumenFinal, actualizadoPor, ...(horaTermino ? { horaTermino } : {}) },
       include: detalleInclude,
     })
   },
@@ -265,7 +270,8 @@ export const visitasRepository = {
         alto: true,
         orden: true,
         creadoPor: true,
-        hallazgo: { select: { visita: { select: { obraId: true } } } },
+        // Para responder 404 si el hallazgo, la visita o la obra se eliminaron (QA-OFF-API-009).
+        hallazgo: { select: { eliminadoEn: true, visita: { select: { obraId: true, eliminadoEn: true, obra: { select: { eliminadoEn: true } } } } } },
       },
     })
   },
@@ -357,7 +363,7 @@ export const visitasRepository = {
   async buscarFotoParaDescarga(fotoId: number) {
     return prisma.hallazgoPrevencionFoto.findFirst({
       where: { id: fotoId, hallazgo: { eliminadoEn: null, visita: { eliminadoEn: null } } },
-      select: { mimetype: true, data: { select: { datos: true } } },
+      select: { mimetype: true, data: { select: { datos: true } }, hallazgo: { select: { visita: { select: { obraId: true } } } } },
     })
   },
 
@@ -369,6 +375,16 @@ export const visitasRepository = {
   },
 
   async borrarFoto(fotoId: number, db: DbClient = prisma) {
+    const foto = await db.hallazgoPrevencionFoto.findUnique({
+      where: { id: fotoId },
+      select: { id: true, clienteId: true, creadoPor: true, hallazgoId: true, hallazgo: { select: { visita: { select: { obraId: true } } } } },
+    })
+    if (foto) {
+      await operacionClienteRepository.registrarFotoEliminada(db, foto, {
+        obraId: foto.hallazgo.visita.obraId,
+        hallazgoId: foto.hallazgoId,
+      })
+    }
     await db.hallazgoPrevencionFotoData.deleteMany({ where: { fotoId } })
     await db.hallazgoPrevencionFoto.delete({ where: { id: fotoId } })
   },

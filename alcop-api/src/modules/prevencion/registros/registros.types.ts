@@ -35,6 +35,18 @@ export interface FotoRespuestaDTO {
   url: string
 }
 
+export interface CorreccionDTO {
+  id: number
+  valorAnterior: string
+  valorNuevo: string
+  observacion: string
+  /** ISO 8601. */
+  fecha: string
+  usuario: string
+  /** Ruta de descarga de la foto, o null si no tiene. */
+  fotoUrl: string | null
+}
+
 export interface RespuestaPreguntaDTO {
   preguntaId: number
   valorTexto: string | null
@@ -47,6 +59,8 @@ export interface RespuestaPreguntaDTO {
   fotos: FotoRespuestaDTO[]
   /** Cuándo se respondió en el teléfono (sin conexión); null si se guardó en línea. */
   respondidoEn: string | null
+  /** Correcciones No cumple → Cumple (solo registros técnicos; Docs/objetados-y-lotes.md). */
+  correcciones?: CorreccionDTO[]
 }
 
 /** Opción de una pregunta LOTE_UNIDAD: una unidad de lote de la obra. */

@@ -12,14 +12,15 @@ import { formulariosService } from './formularios.service.js'
 /** Controladores thin (CLAUDE.md §12.5). La autorización por área vive en el service. */
 export const formulariosController = {
   async listar(request: FastifyRequest, reply: FastifyReply) {
-    const { page, limit, q, areaId, categoriaId } = listarFormulariosQuerySchema.parse(request.query)
+    const { page, limit, q, areaId, categoriaId, versiones } = listarFormulariosQuerySchema.parse(request.query)
     return reply.send(
       await formulariosService.listar(
         { page, limit },
         { esAdmin: request.esAdmin, permisos: request.permisos },
         q,
         areaId,
-        categoriaId
+        categoriaId,
+        versiones === 'vigentes'
       )
     )
   },
@@ -53,6 +54,15 @@ export const formulariosController = {
     return reply.send(
       await formulariosService.actualizar(id, data, { esAdmin: request.esAdmin, permisos: request.permisos })
     )
+  },
+
+  /** Nueva versión: clona la vigente (formularios-dinamicos.md §15.2). */
+  async nuevaVersion(request: FastifyRequest, reply: FastifyReply) {
+    if (!request.usuarioId) throw new UnauthorizedError()
+    const { id } = formularioIdParamSchema.parse(request.params)
+    return reply
+      .status(201)
+      .send(await formulariosService.nuevaVersion(id, { esAdmin: request.esAdmin, permisos: request.permisos }, request.usuarioId))
   },
 
   async eliminar(request: FastifyRequest, reply: FastifyReply) {

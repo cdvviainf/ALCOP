@@ -9,10 +9,13 @@ export const dashboardQuerySchema = z
 
 export type DashboardQuery = z.infer<typeof dashboardQuerySchema>
 
-/** GET /dashboard/visitas-mensuales — serie mensual; `obraId` opcional (todas las visibles). */
-export const visitasMensualesQuerySchema = z
+/** GET /dashboard/registros-mensuales — serie mensual; `obraId` opcional (todas las visibles). */
+export const registrosMensualesQuerySchema = z
   .object({
     obraId: z.coerce.number().int().positive().optional(),
     meses: z.coerce.number().int().min(3).max(36).default(12),
   })
   .strict()
+
+/** GET /dashboard/obras/:obraId/lotes — detalle por lote de una obra visible. */
+export const obraParamSchema = z.object({ obraId: z.coerce.number().int().positive() })

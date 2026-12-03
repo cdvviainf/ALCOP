@@ -15,13 +15,15 @@ export interface AreaResumenDTO {
 /**
  * Registros (formularios) por estado. Unidad: el formulario agendado en el calendario
  * (+ en Técnica, los registros directos que no calzan con ningún agendamiento).
- * - completados: registro CERRADO.
+ * - completados: registro CERRADO (en Técnica, sin respuestas No cumple).
+ * - objetados: (solo Técnica) registro CERRADO con alguna respuesta No cumple.
  * - vencidos: sin cerrar y su plazo ya pasó (Prevención: el día; Técnica: término de la ventana).
  * - enProceso: registro en BORRADOR dentro del plazo.
  * - noIniciados: sin registro y dentro del plazo.
  */
 export interface EstadosRegistroDTO {
   completados: number
+  objetados: number
   enProceso: number
   vencidos: number
   noIniciados: number
@@ -78,13 +80,42 @@ export interface DashboardDTO {
   agenda: { dias: number; atrasadas: AgendaItemDTO[]; proximas: AgendaItemDTO[] }
 }
 
-export interface VisitasMensualesDTO {
+/** Registros por mes (Docs/objetados-y-lotes.md §5.2). */
+export interface RegistrosMensualesDTO {
   obraId: number | null
   /** Meses consecutivos 'YYYY-MM', el último es el mes actual. */
   meses: string[]
-  /** null = el perfil no permite ver esa área. */
-  tecnica: number[] | null
-  prevencion: number[] | null
-  /** Registros (borrador o cerrado) por mes de su fecha/hora; null = sin permiso de registros del área. */
-  registros: { tecnica: number[] | null; prevencion: number[] | null }
+  /** null = el perfil no ve los registros del área. */
+  tecnica: { total: number[]; completados: number[]; objetados: number[]; vencidos: number[] } | null
+  prevencion: { total: number[]; vencidos: number[] } | null
+}
+
+export type EstadoRegistroLote = 'COMPLETADO' | 'OBJETADO' | 'EN_PROCESO' | 'VENCIDO' | 'NO_INICIADO'
+
+export interface FormularioLoteDTO {
+  formulario: { id: number; codigo: string; nombre: string }
+  estado: EstadoRegistroLote
+  /** Registro técnico de la unidad (null si no se ha aplicado). */
+  registroId: number | null
+  /** Día de aplicación del registro (YYYY-MM-DD, Santiago); null sin registro. */
+  fecha: string | null
+  cerrado: boolean
+}
+
+export interface LoteFilaDTO {
+  /** null = registros sin unidad de lote ("Sin lote"). */
+  unidad: { id: number; descripcion: string; tipoLote: string } | null
+  completados: number
+  objetados: number
+  enProceso: number
+  vencidos: number
+  noIniciados: number
+  formularios: FormularioLoteDTO[]
+}
+
+/** Detalle por lote de una obra (Docs/objetados-y-lotes.md §5.3). */
+export interface LotesObraDTO {
+  obra: { id: number; codigo: string; nombre: string }
+  hoy: string
+  lotes: LoteFilaDTO[]
 }

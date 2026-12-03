@@ -15,6 +15,8 @@ export const listarFormulariosQuerySchema = paginationQuerySchema.extend({
   q: z.string().trim().min(1).optional(),
   areaId: z.coerce.number().int().positive().optional(),
   categoriaId: z.coerce.number().int().positive().optional(),
+  // Por defecto solo la versión vigente de cada formulario (§15).
+  versiones: z.enum(['vigentes', 'todas']).default('vigentes'),
 })
 
 /** Query del picker de opciones (solo búsqueda). */
@@ -65,14 +67,19 @@ export const actualizarFormularioSchema = z
     categoriaId: z.coerce.number().int().positive().optional(),
     activo: z.boolean().optional(),
     preguntas: z.array(preguntaSchema).min(1, 'Agrega al menos una pregunta').optional(),
-    // Preguntas a AGREGAR al final, sin tocar las existentes. Se admite aunque el
-    // formulario tenga respuestas: las respuestas previas quedan sin respuesta en
-    // las nuevas (formularios-dinamicos.md §12).
+    // Preguntas a AGREGAR, sin tocar las existentes. Solo sin registros vigentes
+    // (§15 supersede el §12): con registros se crea una versión nueva.
     preguntasNuevas: z.array(preguntaSchema).min(1, 'Agrega al menos una pregunta').optional(),
     // Nuevo orden de las preguntas, válido aunque el formulario tenga respuestas
     // (las respuestas apuntan a la pregunta por id, no por posición). Debe incluir
     // TODAS las preguntas existentes ({ id }) y, si vienen `preguntasNuevas`, cada
     // una por su índice ({ nueva }) — así una nueva puede quedar entre existentes.
+    // Editar solo el TEXTO de preguntas existentes: único cambio de preguntas permitido
+    // con registros vigentes (§15.1).
+    textos: z
+      .array(z.object({ id: z.number().int().positive(), texto: z.string().trim().min(1, 'El texto de la pregunta es obligatorio') }).strict())
+      .min(1)
+      .optional(),
     orden: z
       .array(
         z.union([

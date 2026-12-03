@@ -135,6 +135,7 @@ model Usuario {
   visitasPrevencion        VisitaPrevencion[]
   programacionesPrevencion ProgramacionPrevencion[]
   dispositivosPush         DispositivoPush[]
+  correcciones             CorreccionRespuesta[]
   creadoEn                 DateTime                 @default(now())
   creadoPor                String?
   eliminadoEn              DateTime?
@@ -349,8 +350,16 @@ model SubcategoriaFormulario {
 
 model Formulario {
   id             Int                       @id @default(autoincrement())
-  codigo         String                    @unique
+  // Único por (codigo, version): todas las versiones comparten el código (formularios-dinamicos.md §15).
+  codigo         String
   nombre         String
+  // Versiones (§15): familiaId = id de la versión 1 (null en la propia v1); solo la
+  // última versión viva de la familia es vigente (la que se usa para lo nuevo).
+  version        Int                       @default(1)
+  familiaId      Int?
+  familia        Formulario?               @relation("VersionesFormulario", fields: [familiaId], references: [id])
+  versiones      Formulario[]              @relation("VersionesFormulario")
+  vigente        Boolean                   @default(true)
   areaId         Int
   area           Area                      @relation(fields: [areaId], references: [id])
   categoriaId    Int
@@ -365,6 +374,9 @@ model Formulario {
   creadoEn       DateTime                  @default(now())
   creadoPor      String
   eliminadoEn    DateTime?
+
+  @@unique([codigo, version])
+  @@index([familiaId])
 }
 
 model Pregunta {
@@ -441,6 +453,8 @@ model RespuestaPregunta {
   // Cuándo se respondió en el teléfono (modo sin conexión); null = guardado en línea.
   respondidoEn           DateTime?
   fotos                  RespuestaPreguntaFoto[]
+  // Correcciones No cumple → Cumple (Docs/objetados-y-lotes.md).
+  correcciones           CorreccionRespuesta[]
 
   @@unique([respuestaFormularioId, preguntaId])
   @@index([valorLoteUnidadId])
@@ -473,6 +487,45 @@ model RespuestaPreguntaFotoData {
   id     Int                   @id @default(autoincrement())
   fotoId Int                   @unique
   foto   RespuestaPreguntaFoto @relation(fields: [fotoId], references: [id])
+  datos  Bytes
+}
+
+// ─── Corrección de respuestas objetadas (Docs/objetados-y-lotes.md) ─────────
+// Traza de cada corrección No cumple → Cumple en un registro técnico cerrado.
+// No se edita ni se borra (auditoría).
+model CorreccionRespuesta {
+  id                  Int               @id @default(autoincrement())
+  respuestaPreguntaId Int
+  respuestaPregunta   RespuestaPregunta @relation(fields: [respuestaPreguntaId], references: [id])
+  valorAnterior       String
+  valorNuevo          String
+  observacion         String
+  usuarioId           String
+  usuario             Usuario           @relation(fields: [usuarioId], references: [id])
+  foto                CorreccionFoto?
+  creadoEn            DateTime          @default(now())
+
+  @@index([respuestaPreguntaId])
+}
+
+// Foto opcional de la corrección (metadata; binario en tabla separada, en la BD).
+model CorreccionFoto {
+  id           Int                 @id @default(autoincrement())
+  correccionId Int                 @unique
+  correccion   CorreccionRespuesta @relation(fields: [correccionId], references: [id])
+  mimetype     String
+  calidad      CalidadImagen
+  tamano       Int
+  ancho        Int?
+  alto         Int?
+  data         CorreccionFotoData?
+  creadoEn     DateTime            @default(now())
+}
+
+model CorreccionFotoData {
+  id     Int            @id @default(autoincrement())
+  fotoId Int            @unique
+  foto   CorreccionFoto @relation(fields: [fotoId], references: [id])
   datos  Bytes
 }
 
@@ -895,5 +948,6 @@ model OperacionCliente {
   tipo      String // p. ej. "APLICAR_FORMULARIO_TECNICO"
   usuarioId String
   entidadId Int
+  contexto  Json? // p. ej. foto borrada: { obraId, hallazgoId } o { obraId, respuestaFormularioId, formularioProgramadoId, preguntaId }
   creadoEn  DateTime @default(now())
 }

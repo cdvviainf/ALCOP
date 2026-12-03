@@ -38,6 +38,11 @@ export default async function formulariosRoutes(app: FastifyInstance) {
     { preHandler: [requireAuth], schema: { tags: ['nucleo'], summary: 'Actualizar formulario' } },
     formulariosController.actualizar
   )
+  app.post(
+    '/formularios/:id/versiones',
+    { preHandler: [requireAuth], schema: { tags: ['nucleo'], summary: 'Crear una nueva versión (clona la vigente)' } },
+    formulariosController.nuevaVersion
+  )
   app.delete(
     '/formularios/:id',
     { preHandler: [requireAuth], schema: { tags: ['nucleo'], summary: 'Eliminar formulario (soft delete)' } },

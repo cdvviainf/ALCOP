@@ -5,7 +5,8 @@ import { diaSchema } from '../../prevencion/registros/registros.schema.js'
 
 export { guardarRespuestasSchema } from '../../../shared/respuestas-formulario.js'
 
-export const estadoRegistroTecnicoSchema = z.enum(['EN_PROGRESO', 'COMPLETADO'])
+// OBJETADO = cerrado con alguna respuesta No cumple (Docs/objetados-y-lotes.md).
+export const estadoRegistroTecnicoSchema = z.enum(['EN_PROGRESO', 'COMPLETADO', 'OBJETADO'])
 
 export const listarRegistrosQuerySchema = paginationQuerySchema.extend({
   obraId: z.coerce.number().int().positive(),
@@ -37,6 +38,12 @@ export const cerrarRegistroSchema = z.object({
   capturadoEn: capturadoEnSchema.optional(),
 })
 
+/** Corrección No cumple → Cumple (multipart: observacion + imagen opcional). */
+export const corregirRespuestaSchema = z.object({
+  observacion: z.string().trim().min(1, 'La observación es obligatoria.').max(2000),
+})
+
+export type CorregirRespuestaInput = z.infer<typeof corregirRespuestaSchema>
 export type EstadoRegistroTecnico = z.infer<typeof estadoRegistroTecnicoSchema>
 export type AplicarFormularioInput = z.infer<typeof aplicarFormularioSchema>
 export type CerrarRegistroInput = z.infer<typeof cerrarRegistroSchema>

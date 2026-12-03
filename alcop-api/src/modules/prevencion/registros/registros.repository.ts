@@ -1,3 +1,5 @@
+import { ConflictError } from '../../../shared/errors.js'
+import { operacionClienteRepository } from '../../../shared/operacion-cliente.repository.js'
 import { Prisma, type CalidadImagen, type OrigenRegistro } from '@prisma/client'
 import type { ValoresRespuesta } from '../../../shared/respuestas-formulario.js'
 import { prisma } from '../../../lib/prisma.js'
@@ -138,7 +140,7 @@ export const registrosRepository = {
     return prisma.formularioProgramado.findFirst({
       where: { id: fpId, eliminadoEn: null, programacion: { eliminadoEn: null, area: 'PREVENCION', obra: { eliminadoEn: null } } },
       include: {
-        programacion: { select: { fecha: true, obra: { select: { codigo: true, nombre: true } } } },
+        programacion: { select: { fecha: true, obra: { select: { id: true, codigo: true, nombre: true } } } },
         formulario: { select: { codigo: true, nombre: true, preguntas: preguntaSelect } },
         respuesta: {
           select: {
@@ -186,10 +188,22 @@ export const registrosRepository = {
 
   /** Bloquea el registro (FOR UPDATE) para serializar guardar/cerrar/fotos. */
   async lockRegistro(tx: Prisma.TransactionClient, fpId: number): Promise<boolean> {
+    // Primero el formulario en modo compartido (QA-VF-001): mientras dure la tx nadie
+    // cambia su estructura ni crea una versión nueva que traslade este agendamiento.
+    // Va antes que el agendamiento para tomar los locks en el mismo orden que la
+    // edición del formulario (Formulario → FormularioProgramado) y no bloquearse.
+    const fp = await tx.formularioProgramado.findUnique({ where: { id: fpId }, select: { formularioId: true } })
+    if (!fp) return false
+    await tx.$queryRaw`SELECT id FROM "Formulario" WHERE id = ${fp.formularioId} FOR SHARE`
     const rows = await tx.$queryRaw<
-      Array<{ id: number }>
-    >`SELECT id FROM "FormularioProgramado" WHERE id = ${fpId} AND "eliminadoEn" IS NULL FOR UPDATE`
-    return rows.length > 0
+      Array<{ id: number; formularioId: number }>
+    >`SELECT id, "formularioId" FROM "FormularioProgramado" WHERE id = ${fpId} AND "eliminadoEn" IS NULL FOR UPDATE`
+    if (!rows.length) return false
+    // Se trasladó a otra versión justo antes del lock: lo que se envía era de la anterior.
+    if (rows[0].formularioId !== fp.formularioId) {
+      throw new ConflictError('El formulario cambió de versión. Recarga el registro e intenta de nuevo.')
+    }
+    return true
   },
 
   /** Garantiza una RespuestaFormulario (borrador) para el registro; única por fp. */
@@ -314,7 +328,11 @@ export const registrosRepository = {
         id: fotoId,
         respuestaPregunta: { respuestaFormulario: { formularioProgramado: { eliminadoEn: null } } },
       },
-      select: { mimetype: true, data: { select: { datos: true } } },
+      select: {
+        mimetype: true,
+        data: { select: { datos: true } },
+        respuestaPregunta: { select: { respuestaFormulario: { select: { obraId: true } } } },
+      },
     })
   },
 
@@ -348,7 +366,15 @@ export const registrosRepository = {
           select: {
             preguntaId: true,
             respuestaFormularioId: true,
-            respuestaFormulario: { select: { formularioProgramadoId: true, obraId: true } },
+            respuestaFormulario: {
+              select: {
+                formularioProgramadoId: true,
+                obraId: true,
+                // Para responder 404 si el agendamiento o la obra se eliminaron (QA-OFF-API-009).
+                formularioProgramado: { select: { eliminadoEn: true } },
+                obra: { select: { eliminadoEn: true } },
+              },
+            },
           },
         },
       },
@@ -356,6 +382,30 @@ export const registrosRepository = {
   },
 
   async borrarFoto(fotoId: number, db: DbClient = prisma) {
+    const foto = await db.respuestaPreguntaFoto.findUnique({
+      where: { id: fotoId },
+      select: {
+        id: true,
+        clienteId: true,
+        creadoPor: true,
+        respuestaPregunta: {
+          select: {
+            preguntaId: true,
+            respuestaFormularioId: true,
+            respuestaFormulario: { select: { formularioProgramadoId: true, obraId: true } },
+          },
+        },
+      },
+    })
+    if (foto) {
+      const rp = foto.respuestaPregunta
+      await operacionClienteRepository.registrarFotoEliminada(db, foto, {
+        obraId: rp.respuestaFormulario.obraId,
+        respuestaFormularioId: rp.respuestaFormularioId,
+        formularioProgramadoId: rp.respuestaFormulario.formularioProgramadoId,
+        preguntaId: rp.preguntaId,
+      })
+    }
     await db.respuestaPreguntaFotoData.deleteMany({ where: { fotoId } })
     await db.respuestaPreguntaFoto.delete({ where: { id: fotoId } })
   },

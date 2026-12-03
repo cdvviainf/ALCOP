@@ -1,5 +1,6 @@
 import type { Prisma, TipoRespuesta } from '@prisma/client'
 import { CSS_ENCABEZADO, encabezadoReporte } from '../../../shared/marca.js'
+import { fechaHoraChile } from '../../../shared/offline.js'
 
 /** Datos que consume el reporte (compartido por Registro Prevención y Técnico). */
 export interface ReporteData {
@@ -9,6 +10,8 @@ export interface ReporteData {
   fechaLabel: string
   /** "Realizado … · sincronizado …" si se cerró sin conexión (app-movil-offline §4.3-5). */
   sincronizacion?: string | null
+  /** Estado mostrado en el encabezado (por defecto COMPLETADO; Técnica puede ser OBJETADO). */
+  estadoTexto?: string
   formulario: {
     codigo: string
     nombre: string
@@ -32,6 +35,15 @@ export interface ReporteData {
       valorSeleccionMultiple: string[]
       valorLoteUnidad: { descripcion: string } | null
       fotos: Array<{ mimetype: string; data: { datos: Uint8Array } | null }>
+      /** Correcciones No cumple → Cumple (registros técnicos — Docs/objetados-y-lotes.md). */
+      correcciones?: Array<{
+        valorAnterior: string
+        valorNuevo: string
+        observacion: string
+        creadoEn: Date
+        usuario: { nombre: string }
+        foto: { mimetype: string; data: { datos: Uint8Array } | null } | null
+      }>
     }>
   } | null
 }
@@ -85,10 +97,19 @@ export function construirHtmlReporte(reg: ReporteData): string {
         .filter((f) => f.data)
         .map((f) => `<img class="foto" src="data:${f.mimetype};base64,${Buffer.from(f.data!.datos).toString('base64')}" />`)
         .join('')
+      const correcciones = (r?.correcciones ?? [])
+        .map((c) => {
+          const foto = c.foto?.data
+            ? `<div class="fotos"><img class="foto" src="data:${c.foto.mimetype};base64,${Buffer.from(c.foto.data.datos).toString('base64')}" /></div>`
+            : ''
+          return `<div class="corr"><strong>Corregido de ${esc(CHECKBOX_LABEL[c.valorAnterior] ?? c.valorAnterior)} a ${esc(CHECKBOX_LABEL[c.valorNuevo] ?? c.valorNuevo)}</strong> el ${esc(fechaHoraChile(c.creadoEn))} por ${esc(c.usuario.nombre)}.<br/>Observación: ${esc(c.observacion)}${foto}</div>`
+        })
+        .join('')
       return `<div class="item">
         <p class="preg">${textoPregunta(p.texto)}</p>
         <p class="resp">${valorTexto(p.tipoRespuesta, r)}</p>
         ${fotos ? `<div class="fotos">${fotos}</div>` : ''}
+        ${correcciones}
       </div>`
     })
     .join('')
@@ -110,11 +131,13 @@ export function construirHtmlReporte(reg: ReporteData): string {
   .resp { margin: 0; white-space: pre-wrap; }
   .fotos { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   .foto { width: 150px; height: 110px; object-fit: cover; border-radius: 4px; border: 1px solid #ddd; }
+  .corr { margin-top: 6px; padding: 6px 8px; border-left: 3px solid #1e7b34; background: #f1f8f3; white-space: pre-wrap; }
+  .badge.obj { background: #fde8d7; color: #c2410c; }
   .badge { display: inline-block; font-size: 10px; font-weight: 700; padding: 2px 8px; border-radius: 10px; background: #eee; }
 </style></head><body>
   ${encabezadoReporte('Registro de formulario')}
   <h1>Registro de Formulario</h1>
-  <span class="badge">COMPLETADO</span>
+  <span class="badge${reg.estadoTexto === 'OBJETADO' ? ' obj' : ''}">${esc(reg.estadoTexto ?? 'COMPLETADO')}</span>
   <table class="meta">
     <tr><td class="k">Formulario</td><td>${esc(reg.formulario.nombre)} · ${esc(reg.formulario.codigo)}</td></tr>
     <tr><td class="k">Obra</td><td>${esc(reg.obra.nombre)} · ${esc(reg.obra.codigo)}</td></tr>

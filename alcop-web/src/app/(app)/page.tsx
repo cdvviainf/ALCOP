@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { useQuery } from '@tanstack/react-query'
-import { AlertCircle, Building2 } from 'lucide-react'
+import { AlertCircle, Building2, ChevronRight } from 'lucide-react'
 
 import { api } from '@/lib/api'
 import { cn } from 'cn'
@@ -31,6 +31,7 @@ interface AreaResumen {
 }
 interface EstadosRegistro {
   completados: number
+  objetados: number
   enProceso: number
   vencidos: number
   noIniciados: number
@@ -93,6 +94,7 @@ const COLOR_ESTADO: Record<EstadoObra, { nombre: string; color: string }> = {
 
 const ESTADOS_REGISTRO = [
   { key: 'completados', nombre: 'Completados', color: '#1e7b34' },
+  { key: 'objetados', nombre: 'Objetados', color: '#e8820c' },
   { key: 'enProceso', nombre: 'En proceso', color: '#3a78c9' },
   { key: 'vencidos', nombre: 'Vencidos', color: '#d9412f' },
   { key: 'noIniciados', nombre: 'No iniciados', color: '#9a9a95' },
@@ -137,7 +139,9 @@ const segObras = (porEstado: Record<EstadoObra, number>): Segmento[] =>
   }))
 const segHallazgos = (area: Area, data: AreaResumen): Segmento[] =>
   data.hallazgos.map((c, i) => ({ key: c.codigo, n: c.n, nombre: c.nombre, color: colorDe(area, c, i) }))
-const segRegistros = (e: EstadosRegistro): Segmento[] => ESTADOS_REGISTRO.map((s) => ({ ...s, n: e[s.key] }))
+// Objetados solo existe en Técnica (Prevención no tiene ciclo de corrección).
+const segRegistros = (e: EstadosRegistro, area: Area): Segmento[] =>
+  ESTADOS_REGISTRO.filter((s) => area === 'TECNICA' || s.key !== 'objetados').map((s) => ({ ...s, n: e[s.key] }))
 const totalHallazgos = (data: AreaResumen) => data.hallazgos.reduce((s, c) => s + c.n, 0)
 
 /** Fila de un área en el resumen general: Visitas (anillo = hallazgos) + Registros (anillo = estados). */
@@ -167,7 +171,7 @@ function FilaArea({ area, visitas, registros }: { area: Area; visitas: AreaResum
             nota="Por estado"
             centro={registros.total}
             etiqueta={pl(registros.total, 'registro', 'registros')}
-            segmentos={segRegistros(registros)}
+            segmentos={segRegistros(registros, area)}
           />
         ) : null}
       </div>
@@ -280,14 +284,27 @@ function TarjetaObra({ o }: { o: ObraResumen }) {
     <article className={cn('flex flex-col gap-4 rounded-2xl border border-border bg-card p-4 sm:p-5', terminada && 'bg-muted/40')}>
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <div className="font-semibold leading-tight">{o.nombre}</div>
-          <span className="font-mono text-xs text-muted-foreground">{o.codigo}</span>
+          {o.registros.tecnica ? (
+            <Link href={`/dashboard/obras/${o.id}`} className="font-semibold leading-tight hover:text-primary hover:underline">
+              {o.nombre}
+            </Link>
+          ) : (
+            <div className="font-semibold leading-tight">{o.nombre}</div>
+          )}
+          <span className="block font-mono text-xs text-muted-foreground">{o.codigo}</span>
         </div>
-        {o.estado !== 'EN_EJECUCION' ? (
-          <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-semibold text-muted-foreground">
-            {COLOR_ESTADO[o.estado].nombre}
-          </span>
-        ) : null}
+        <div className="flex shrink-0 items-center gap-2">
+          {o.estado !== 'EN_EJECUCION' ? (
+            <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-semibold text-muted-foreground">
+              {COLOR_ESTADO[o.estado].nombre}
+            </span>
+          ) : null}
+          {o.registros.tecnica ? (
+            <Button variant="outline" size="sm" render={<Link href={`/dashboard/obras/${o.id}`} />} nativeButton={false}>
+              Detalle por lote <ChevronRight className="size-4" />
+            </Button>
+          ) : null}
+        </div>
       </div>
       {/* 4 secciones: Visitas y Registros de Técnica y de Prevención */}
       <div className="grid gap-x-6 gap-y-5 border-t border-border pt-4 md:grid-cols-2 xl:grid-cols-4">
@@ -308,7 +325,7 @@ function TarjetaObra({ o }: { o: ObraResumen }) {
               titulo={titulo(area, 'Registros')}
               centro={registros.total}
               etiqueta={pl(registros.total, 'registro', 'registros')}
-              segmentos={segRegistros(registros)}
+              segmentos={segRegistros(registros, area)}
               conPct={false}
             />
           ) : null,
@@ -399,7 +416,7 @@ export default function DashboardPage() {
                   <FilaArea area="PREVENCION" visitas={d.prevencion} registros={d.registros.prevencion} />
                   {d.registros.tecnica || d.registros.prevencion ? (
                     <p className="-mt-3 text-xs italic text-muted-foreground">
-                      Registros: <b>Completado</b> si está cerrado; <b>Vencido</b> si no se cerró y pasó su plazo (Prevención: el día
+                      Registros: <b>Completado</b> si está cerrado; <b>Objetado</b> (Técnica) si está cerrado con alguna respuesta No cumple; <b>Vencido</b> si no se cerró y pasó su plazo (Prevención: el día
                       agendado; Técnica: el término de la ventana); <b>En proceso</b> si está en borrador dentro del plazo; <b>No iniciado</b>{' '}
                       si aún no se registra. En Técnica el registro se asocia al agendamiento de la misma obra y formulario; los registros
                       sin agendamiento cuentan según su estado.

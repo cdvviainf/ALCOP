@@ -356,7 +356,7 @@ export const obrasRepository = {
                     codigo: true,
                     nombre: true,
                     formularios: {
-                      where: { formulario: { eliminadoEn: null, activo: true } },
+                      where: { formulario: { eliminadoEn: null, activo: true, vigente: true } },
                       include: {
                         formulario: { select: { id: true, codigo: true, nombre: true, areaId: true, activo: true } },
                       },
