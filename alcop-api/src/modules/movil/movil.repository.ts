@@ -79,7 +79,7 @@ export const movilRepository = {
   /** Formularios técnicos aplicables (activos, con preguntas), con su definición completa. */
   async formulariosTecnicos() {
     return prisma.formulario.findMany({
-      where: { eliminadoEn: null, activo: true, area: { codigo: 'TECNICA' }, preguntas: { some: {} } },
+      where: { eliminadoEn: null, activo: true, vigente: true, area: { codigo: 'TECNICA' }, preguntas: { some: {} } },
       orderBy: { codigo: 'asc' },
       select: { id: true, codigo: true, nombre: true, preguntas: preguntaArgs },
     })
