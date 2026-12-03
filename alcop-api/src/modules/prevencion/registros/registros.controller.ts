@@ -1,6 +1,8 @@
 import type { FastifyReply, FastifyRequest } from 'fastify'
 import type { CalidadImagen } from '@prisma/client'
-import { BusinessError, UnauthorizedError } from '../../../shared/errors.js'
+import { BusinessError } from '../../../shared/errors.js'
+import { alcanceDe } from '../../../shared/obra-alcance.js'
+import { camposOfflineDeMultipart } from '../../../shared/offline.js'
 import { calidadImagenSchema } from '../visitas/visitas.schema.js'
 import {
   cerrarRegistroSchema,
@@ -48,26 +50,27 @@ export const registrosController = {
   },
 
   async guardar(request: FastifyRequest, reply: FastifyReply) {
-    if (!request.usuarioId) throw new UnauthorizedError()
+    const actor = alcanceDe(request)
     const { id } = registroIdParamSchema.parse(request.params)
     const data = guardarRespuestasSchema.parse(request.body)
-    return reply.send(await registrosService.guardar(id, data, request.usuarioId))
+    return reply.send(await registrosService.guardar(id, data, actor))
   },
 
   async cerrar(request: FastifyRequest, reply: FastifyReply) {
-    if (!request.usuarioId) throw new UnauthorizedError()
+    const actor = alcanceDe(request)
     const { id } = registroIdParamSchema.parse(request.params)
     const data = cerrarRegistroSchema.parse(request.body)
-    return reply.send(await registrosService.cerrar(id, data, request.usuarioId))
+    return reply.send(await registrosService.cerrar(id, data, actor))
   },
 
   async agregarFoto(request: FastifyRequest, reply: FastifyReply) {
-    if (!request.usuarioId) throw new UnauthorizedError()
+    const actor = alcanceDe(request)
     const { id, preguntaId } = preguntaParamSchema.parse(request.params)
     const { campos, archivo } = await parseMultipart(request)
     let calidad: CalidadImagen | null = null
     if (campos.calidad) calidad = calidadImagenSchema.parse(campos.calidad)
-    return reply.status(201).send(await registrosService.agregarFoto(id, preguntaId, archivo, calidad, request.usuarioId))
+    const r = await registrosService.agregarFoto(id, preguntaId, archivo, calidad, camposOfflineDeMultipart(campos), actor)
+    return reply.status(r.nuevo ? 201 : 200).send(r.data)
   },
 
   async descargarFoto(request: FastifyRequest, reply: FastifyReply) {
@@ -79,9 +82,9 @@ export const registrosController = {
   },
 
   async quitarFoto(request: FastifyRequest, reply: FastifyReply) {
-    if (!request.usuarioId) throw new UnauthorizedError()
+    const actor = alcanceDe(request)
     const { fotoId } = fotoIdParamSchema.parse(request.params)
-    await registrosService.quitarFoto(fotoId)
+    await registrosService.quitarFoto(fotoId, actor)
     return reply.status(204).send()
   },
 

@@ -7,6 +7,7 @@ import { ArrowDownUp, FileText, Loader2, MoreVertical, Pencil, Plus, Search, Tra
 import { toast } from 'sonner'
 
 import { api } from '@/lib/api'
+import { horaActualObra, hoyObra } from '@/lib/formato'
 import { cn } from 'cn'
 import { TopBar } from '@/components/layout/top-bar'
 import { TarjetasMovil, type ColumnaTarjeta } from '@/components/shared/tarjetas-movil'
@@ -478,8 +479,8 @@ function NuevaVisitaDialog({ onCreada, onCancel }: { onCreada: (id: number) => v
   })
   const obras = obrasResp?.data ?? []
   const [obraId, setObraId] = useState<string | undefined>(undefined)
-  const [fecha, setFecha] = useState(new Date().toISOString().slice(0, 10))
-  const [inicio, setInicio] = useState('')
+  const [fecha, setFecha] = useState(hoyObra)
+  const [inicio, setInicio] = useState(horaActualObra)
   const [termino, setTermino] = useState('')
 
   const crear = useMutation({

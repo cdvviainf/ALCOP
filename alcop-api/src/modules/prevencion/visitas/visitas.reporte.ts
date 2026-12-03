@@ -10,6 +10,8 @@ export interface ReporteData {
   horaTermino: string | null
   estado: EstadoVisita
   resumenFinal: string | null
+  /** "Realizado … · sincronizado …" si se hizo sin conexión (app-movil-offline §4.3-5). */
+  sincronizacion?: string | null
   hallazgos: Array<{
     categoria: { nombre: string }
     subcategoria: { nombre: string }
@@ -104,6 +106,7 @@ export function construirHtmlReporte(v: ReporteData): string {
     <tr><td class="k">Obra</td><td>${esc(v.obra.nombre)} · ${esc(v.obra.codigo)}</td></tr>
     <tr><td class="k">Fecha</td><td>${fechaCorta(v.fecha)}</td></tr>
     <tr><td class="k">Horario</td><td>${horas}</td></tr>
+    ${v.sincronizacion ? `<tr><td class="k">Sin conexión</td><td>${esc(v.sincronizacion)}</td></tr>` : ''}
   </table>
 
   <h2>Hallazgos por categoría</h2>

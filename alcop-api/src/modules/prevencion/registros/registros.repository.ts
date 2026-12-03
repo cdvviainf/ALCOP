@@ -1,4 +1,4 @@
-import { Prisma, type CalidadImagen } from '@prisma/client'
+import { Prisma, type CalidadImagen, type OrigenRegistro } from '@prisma/client'
 import type { ValoresRespuesta } from '../../../shared/respuestas-formulario.js'
 import { prisma } from '../../../lib/prisma.js'
 import type { PaginationQuery } from '../../../shared/pagination.js'
@@ -107,10 +107,17 @@ export const registrosRepository = {
           select: {
             id: true,
             estado: true,
+            usuarioId: true,
             fechaRevision: true,
+            origen: true,
+            capturadoEn: true,
+            creadoEn: true,
+            cerradoCapturadoEn: true,
+            actualizadoEn: true,
             respuestas: {
               select: {
                 preguntaId: true,
+                respondidoEn: true,
                 valorTexto: true,
                 valorNumero: true,
                 valorCheckbox: true,
@@ -137,6 +144,8 @@ export const registrosRepository = {
           select: {
             estado: true,
             fechaRevision: true,
+            cerradoCapturadoEn: true,
+            actualizadoEn: true,
             usuario: { select: { nombre: true } },
             respuestas: {
               select: {
@@ -185,7 +194,15 @@ export const registrosRepository = {
 
   /** Garantiza una RespuestaFormulario (borrador) para el registro; única por fp. */
   async ensureRespuesta(
-    data: { formularioProgramadoId: number; formularioId: number; obraId: number; usuarioId: string },
+    data: {
+      formularioProgramadoId: number
+      formularioId: number
+      obraId: number
+      usuarioId: string
+      // Solo al crearse (modo sin conexión): hora de captura y origen.
+      capturadoEn?: Date | null
+      origen?: OrigenRegistro
+    },
     db: DbClient = prisma
   ) {
     return db.respuestaFormulario.upsert({
@@ -196,6 +213,10 @@ export const registrosRepository = {
         formularioId: data.formularioId,
         obraId: data.obraId,
         usuarioId: data.usuarioId,
+        capturadoEn: data.capturadoEn ?? null,
+        // Iniciado sin conexión: la fecha del registro es la de captura (R-8, QA-OFF-API-007).
+        ...(data.capturadoEn ? { fechaHora: data.capturadoEn } : {}),
+        ...(data.origen ? { origen: data.origen } : {}),
         creadoPor: data.usuarioId,
       },
       select: { id: true, estado: true },
@@ -206,12 +227,13 @@ export const registrosRepository = {
     respuestaFormularioId: number,
     preguntaId: number,
     valores: ValoresRespuesta,
-    db: DbClient = prisma
+    db: DbClient = prisma,
+    respondidoEn: Date | null = null
   ) {
     return db.respuestaPregunta.upsert({
       where: { respuestaFormularioId_preguntaId: { respuestaFormularioId, preguntaId } },
-      update: valores,
-      create: { respuestaFormularioId, preguntaId, ...valores },
+      update: { ...valores, respondidoEn },
+      create: { respuestaFormularioId, preguntaId, ...valores, respondidoEn },
       select: { id: true },
     })
   },
@@ -230,12 +252,18 @@ export const registrosRepository = {
     return db.respuestaFormulario.update({ where: { id }, data: { actualizadoPor } })
   },
 
-  async cerrar(id: number, fechaRevision: Date, cerradoPor: string, db: DbClient = prisma) {
+  async cerrar(
+    id: number,
+    fechaRevision: Date,
+    cerradoPor: string,
+    db: DbClient = prisma,
+    cerradoCapturadoEn: Date | null = null
+  ) {
     // usuarioId pasa a ser quien cierra ("Completado por" del reporte); el creador
     // del borrador queda en creadoPor (QA-RP-005).
     return db.respuestaFormulario.update({
       where: { id },
-      data: { estado: 'CERRADO', fechaRevision, usuarioId: cerradoPor, actualizadoPor: cerradoPor },
+      data: { estado: 'CERRADO', fechaRevision, usuarioId: cerradoPor, actualizadoPor: cerradoPor, cerradoCapturadoEn },
     })
   },
 
@@ -246,7 +274,17 @@ export const registrosRepository = {
 
   async crearFoto(
     respuestaPreguntaId: number,
-    meta: { mimetype: string; calidad: CalidadImagen; tamano: number; ancho: number | null; alto: number | null },
+    meta: {
+      mimetype: string
+      calidad: CalidadImagen
+      tamano: number
+      ancho: number | null
+      alto: number | null
+      clienteId?: string | null
+      capturadoEn?: Date | null
+      origen?: OrigenRegistro
+      creadoPor?: string | null
+    },
     orden: number,
     datos: Buffer,
     db: DbClient = prisma
@@ -259,6 +297,10 @@ export const registrosRepository = {
         tamano: meta.tamano,
         ancho: meta.ancho,
         alto: meta.alto,
+        clienteId: meta.clienteId ?? null,
+        capturadoEn: meta.capturadoEn ?? null,
+        ...(meta.origen ? { origen: meta.origen } : {}),
+        creadoPor: meta.creadoPor ?? null,
         orden,
         data: { create: { datos } },
       },
@@ -285,8 +327,28 @@ export const registrosRepository = {
         respuestaPregunta: {
           select: {
             respuestaFormulario: {
-              select: { estado: true, formularioProgramadoId: true, formularioProgramado: { select: { eliminadoEn: true } } },
+              select: { estado: true, obraId: true, formularioProgramadoId: true, formularioProgramado: { select: { eliminadoEn: true } } },
             },
+          },
+        },
+      },
+    })
+  },
+
+  /** Foto de respuesta por clienteId, con su registro y pregunta (reintentos idempotentes). */
+  async buscarFotoPorClienteId(clienteId: string) {
+    return prisma.respuestaPreguntaFoto.findUnique({
+      where: { clienteId },
+      select: {
+        id: true,
+        mimetype: true,
+        orden: true,
+        creadoPor: true,
+        respuestaPregunta: {
+          select: {
+            preguntaId: true,
+            respuestaFormularioId: true,
+            respuestaFormulario: { select: { formularioProgramadoId: true, obraId: true } },
           },
         },
       },

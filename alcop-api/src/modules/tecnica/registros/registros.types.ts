@@ -3,6 +3,7 @@ import type {
   ObraMini,
   PreguntaRegistroDTO,
   RespuestaPreguntaDTO,
+  SincronizacionRegistroDTO,
   UnidadOpcionDTO,
 } from '../../prevencion/registros/registros.types.js'
 import type { EstadoRegistroTecnico } from './registros.schema.js'
@@ -30,4 +31,5 @@ export interface RegistroTecnicoDetalleDTO {
   preguntas: PreguntaRegistroDTO[]
   respuestas: RespuestaPreguntaDTO[]
   unidades: UnidadOpcionDTO[]
+  sincronizacion: SincronizacionRegistroDTO
 }

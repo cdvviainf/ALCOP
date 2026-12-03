@@ -130,6 +130,7 @@ await app.register(import('./modules/tecnica/etapas-nido/etapas-nido.routes.js')
 })
 await app.register(import('./modules/tecnica/visitas/visitas.routes.js'), { prefix: '/api/tecnica' })
 await app.register(import('./modules/tecnica/registros/registros.routes.js'), { prefix: '/api/tecnica' })
+await app.register(import('./modules/movil/movil.routes.js'), { prefix: '/api/movil' })
 
 // Notificaciones push (worker BullMQ + recordatorio diario). Si Redis no responde,
 // la API arranca igual: solo se pierden los avisos (se registra el error).

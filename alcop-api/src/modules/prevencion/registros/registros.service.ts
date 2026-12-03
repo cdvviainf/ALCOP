@@ -8,7 +8,10 @@ import type { Paginated, PaginationQuery } from '../../../shared/pagination.js'
 import { esImagenValida, optimizarImagen } from '../../../shared/imagen.js'
 import { htmlToPdf } from '../../../shared/pdf.js'
 import { mapValores, tieneValor, validarUnidadesDeObra } from '../../../shared/respuestas-formulario.js'
+import type { AlcanceObras } from '../../../shared/obra-alcance.js'
+import { asegurarMismoAutor, datosOfflineFoto, esClienteIdDuplicado, sincronizacionRegistro, textoSincronizacion, type CamposOffline, type Creado } from '../../../shared/offline.js'
 import { configuracionService } from '../../nucleo/configuracion/configuracion.service.js'
+import { obrasService } from '../../nucleo/obras/obras.service.js'
 import { construirHtmlReporte } from './registros.reporte.js'
 import { registrosRepository } from './registros.repository.js'
 import type { CerrarRegistroInput, GuardarRespuestasInput } from './registros.schema.js'
@@ -40,6 +43,9 @@ function estadoDe(fechaStr: string, cerrado: boolean, hoy: string): EstadoRegist
   return 'ATRASADO'
 }
 
+type FotoRegistroDTO = { id: number; mimetype: string; orden: number; url: string }
+const fotoUrl = (id: number) => `/api/prevencion/registros/fotos/${id}`
+
 type RegistroRow = NonNullable<Awaited<ReturnType<typeof registrosRepository.buscarRegistro>>>
 
 function detalleToDTO(reg: RegistroRow, hoy: string, unidades: UnidadOpcionDTO[]): RegistroDetalleDTO {
@@ -54,6 +60,7 @@ function detalleToDTO(reg: RegistroRow, hoy: string, unidades: UnidadOpcionDTO[]
     valorLoteUnidadId: r.valorLoteUnidadId,
     valorLoteUnidad: r.valorLoteUnidad,
     fotos: r.fotos.map((f) => ({ id: f.id, mimetype: f.mimetype, orden: f.orden, url: `/api/prevencion/registros/fotos/${f.id}` })),
+    respondidoEn: r.respondidoEn ? r.respondidoEn.toISOString() : null,
   }))
   return {
     id: reg.id,
@@ -75,6 +82,7 @@ function detalleToDTO(reg: RegistroRow, hoy: string, unidades: UnidadOpcionDTO[]
     })),
     respuestas,
     unidades,
+    sincronizacion: reg.respuesta ? sincronizacionRegistro(reg.respuesta) : null,
   }
 }
 
@@ -113,12 +121,14 @@ export const registrosService = {
   },
 
   /** Guardado parcial de respuestas (no exige completar). */
-  async guardar(fpId: number, input: GuardarRespuestasInput, usuarioId: string): Promise<RegistroDetalleDTO> {
+  async guardar(fpId: number, input: GuardarRespuestasInput, actor: AlcanceObras): Promise<RegistroDetalleDTO> {
+    const usuarioId = actor.usuarioId
     await prisma.$transaction(async (tx) => {
       const vivo = await registrosRepository.lockRegistro(tx, fpId)
       if (!vivo) throw new NotFoundError('Registro', String(fpId))
       const reg = await registrosRepository.buscarRegistro(fpId, tx)
       if (!reg) throw new NotFoundError('Registro', String(fpId))
+      await obrasService.asegurarAcceso(actor, reg.programacion.obra.id, tx)
       if (reg.respuesta?.estado === 'CERRADO') throw new ConflictError('El registro está cerrado; no se puede editar.')
       if (!reg.formulario.activo) throw new ConflictError('El formulario está desactivado; no admite respuestas.')
 
@@ -127,7 +137,11 @@ export const registrosService = {
       const aGuardar = input.respuestas.map((item) => {
         const p = preguntas.get(item.preguntaId)
         if (!p) throw new ConflictError(`La pregunta ${item.preguntaId} no pertenece a este formulario.`)
-        return { preguntaId: item.preguntaId, valores: mapValores(p.tipoRespuesta, item, p.opciones) }
+        return {
+          preguntaId: item.preguntaId,
+          valores: mapValores(p.tipoRespuesta, item, p.opciones),
+          respondidoEn: item.respondidoEn ?? null,
+        }
       })
       const unidadesPedidas = aGuardar.map((r) => r.valores.valorLoteUnidadId).filter((id): id is number => id !== null)
       validarUnidadesDeObra(
@@ -136,12 +150,19 @@ export const registrosService = {
       )
 
       const rf = await registrosRepository.ensureRespuesta(
-        { formularioProgramadoId: fpId, formularioId: reg.formulario.id, obraId: reg.programacion.obra.id, usuarioId },
+        {
+          formularioProgramadoId: fpId,
+          formularioId: reg.formulario.id,
+          obraId: reg.programacion.obra.id,
+          usuarioId,
+          capturadoEn: input.capturadoEn ?? null,
+          origen: input.origen,
+        },
         tx
       )
       if (rf.estado === 'CERRADO') throw new ConflictError('El registro está cerrado; no se puede editar.')
       for (const r of aGuardar) {
-        await registrosRepository.upsertRespuestaPregunta(rf.id, r.preguntaId, r.valores, tx)
+        await registrosRepository.upsertRespuestaPregunta(rf.id, r.preguntaId, r.valores, tx, r.respondidoEn)
       }
       await registrosRepository.tocarRespuesta(rf.id, usuarioId, tx)
     })
@@ -149,16 +170,25 @@ export const registrosService = {
   },
 
   /** Cierra el registro: exige obligatorias (valores + fotos) y fecha de revisión. */
-  async cerrar(fpId: number, input: CerrarRegistroInput, usuarioId: string): Promise<RegistroDetalleDTO> {
+  /** Idempotente para quien lo cerró: un reintento de la app devuelve el registro sin error. */
+  async cerrar(fpId: number, input: CerrarRegistroInput, actor: AlcanceObras): Promise<RegistroDetalleDTO> {
+    const usuarioId = actor.usuarioId
     const hoy = hoyStr()
     if (input.fechaRevision > hoy) throw new ConflictError('La fecha de revisión no puede ser futura.')
 
+    let yaCerrado = false
     await prisma.$transaction(async (tx) => {
       const vivo = await registrosRepository.lockRegistro(tx, fpId)
       if (!vivo) throw new NotFoundError('Registro', String(fpId))
       const reg = await registrosRepository.buscarRegistro(fpId, tx)
       if (!reg) throw new NotFoundError('Registro', String(fpId))
-      if (reg.respuesta?.estado === 'CERRADO') throw new ConflictError('El registro ya está cerrado.')
+      await obrasService.asegurarAcceso(actor, reg.programacion.obra.id, tx)
+      if (reg.respuesta?.estado === 'CERRADO') {
+        // Lo cerró otra persona (p. ej. dos prevencionistas sin conexión): conflicto (R-5).
+        if (reg.respuesta.usuarioId !== usuarioId) throw new ConflictError('El registro ya está cerrado.')
+        yaCerrado = true
+        return
+      }
       if (!reg.formulario.activo) throw new ConflictError('El formulario está desactivado; no se puede cerrar.')
       if (diaDe(reg.programacion.fecha) > hoy) {
         throw new ConflictError('No se puede cerrar un registro antes de su fecha de aplicación.')
@@ -181,9 +211,11 @@ export const registrosService = {
         tx
       )
       if (rf.estado === 'CERRADO') throw new ConflictError('El registro ya está cerrado.')
-      await registrosRepository.cerrar(rf.id, diaAUtc(input.fechaRevision), usuarioId, tx)
+      await registrosRepository.cerrar(rf.id, diaAUtc(input.fechaRevision), usuarioId, tx, input.capturadoEn ?? null)
     })
-    encolarPush({ tipo: 'registro-cerrado', area: 'PREVENCION', formularioProgramadoId: fpId, actorId: usuarioId })
+    if (!yaCerrado) {
+      encolarPush({ tipo: 'registro-cerrado', area: 'PREVENCION', formularioProgramadoId: fpId, actorId: usuarioId })
+    }
     return this.obtener(fpId)
   },
 
@@ -193,14 +225,18 @@ export const registrosService = {
     preguntaId: number,
     archivo: { buffer: Buffer } | null,
     calidad: CalidadImagen | null,
-    usuarioId: string
-  ): Promise<{ id: number; mimetype: string; orden: number; url: string }> {
+    offline: CamposOffline,
+    actor: AlcanceObras
+  ): Promise<Creado<FotoRegistroDTO>> {
+    const previa = await this.fotoPorClienteId(offline.clienteId, fpId, preguntaId, actor)
+    if (previa) return { data: previa, nuevo: false }
     if (!archivo || archivo.buffer.length === 0) throw new BusinessError('ARCHIVO_REQUERIDO', 'Debe adjuntar una imagen.', 422)
     if (archivo.buffer.length > env.IMAGEN_MAX_MB * 1024 * 1024) {
       throw new BusinessError('ARCHIVO_DEMASIADO_GRANDE', `La foto supera el límite de ${env.IMAGEN_MAX_MB} MB. Elige una resolución menor en la cámara e intenta de nuevo.`, 413)
     }
     const reg = await registrosRepository.buscarRegistro(fpId)
     if (!reg) throw new NotFoundError('Registro', String(fpId))
+    await obrasService.asegurarAcceso(actor, reg.programacion.obra.id)
     if (reg.respuesta?.estado === 'CERRADO') throw new ConflictError('El registro está cerrado; no se puede editar.')
     if (!reg.formulario.activo) throw new ConflictError('El formulario está desactivado; no admite respuestas.')
     const pregunta = reg.formulario.preguntas.find((p) => p.id === preguntaId)
@@ -211,7 +247,46 @@ export const registrosService = {
     }
     const calidadEf = calidad ?? (await configuracionService.obtenerCalidadImagen())
     const optimizada = await optimizarImagen(archivo.buffer, calidadEf)
+    try {
+      const foto = await this.guardarFoto(fpId, preguntaId, optimizada, calidadEf, offline, actor)
+      return { data: foto, nuevo: true }
+    } catch (err) {
+      if (esClienteIdDuplicado(err)) {
+        const otra = await this.fotoPorClienteId(offline.clienteId, fpId, preguntaId, actor)
+        if (otra) return { data: otra, nuevo: false }
+      }
+      throw err
+    }
+  },
 
+  /** Foto ya subida con ese clienteId a esta pregunta del registro (null si no hay). */
+  async fotoPorClienteId(
+    clienteId: string | undefined,
+    fpId: number,
+    preguntaId: number,
+    actor: AlcanceObras
+  ): Promise<FotoRegistroDTO | null> {
+    if (!clienteId) return null
+    const f = await registrosRepository.buscarFotoPorClienteId(clienteId)
+    if (!f) return null
+    const rp = f.respuestaPregunta
+    if (rp.respuestaFormulario.formularioProgramadoId !== fpId || rp.preguntaId !== preguntaId) {
+      throw new ConflictError('El identificador de la foto ya está en uso.')
+    }
+    asegurarMismoAutor(f.creadoPor, actor.usuarioId, 'de la foto')
+    await obrasService.asegurarAcceso(actor, rp.respuestaFormulario.obraId)
+    return { id: f.id, mimetype: f.mimetype, orden: f.orden, url: fotoUrl(f.id) }
+  },
+
+  async guardarFoto(
+    fpId: number,
+    preguntaId: number,
+    optimizada: Awaited<ReturnType<typeof optimizarImagen>>,
+    calidadEf: CalidadImagen,
+    offline: CamposOffline,
+    actor: AlcanceObras
+  ): Promise<FotoRegistroDTO> {
+    const usuarioId = actor.usuarioId
     return prisma.$transaction(async (tx) => {
       const vivo = await registrosRepository.lockRegistro(tx, fpId)
       if (!vivo) throw new NotFoundError('Registro', String(fpId))
@@ -235,11 +310,19 @@ export const registrosService = {
       const orden = await registrosRepository.contarFotos(rp.id, tx)
       return registrosRepository.crearFoto(
         rp.id,
-        { mimetype: optimizada.mimetype, calidad: calidadEf, tamano: optimizada.tamano, ancho: optimizada.ancho, alto: optimizada.alto },
+        {
+          mimetype: optimizada.mimetype,
+          calidad: calidadEf,
+          tamano: optimizada.tamano,
+          ancho: optimizada.ancho,
+          alto: optimizada.alto,
+          ...datosOfflineFoto(offline),
+          creadoPor: usuarioId,
+        },
         orden,
         optimizada.buffer,
         tx
-      ).then((f) => ({ ...f, url: `/api/prevencion/registros/fotos/${f.id}` }))
+      ).then((f) => ({ ...f, url: fotoUrl(f.id) }))
     })
   },
 
@@ -249,12 +332,13 @@ export const registrosService = {
     return { datos: Buffer.from(foto.data.datos), mimetype: foto.mimetype }
   },
 
-  async quitarFoto(fotoId: number): Promise<void> {
+  async quitarFoto(fotoId: number, actor: AlcanceObras): Promise<void> {
     const previa = await registrosRepository.buscarFotoConRegistro(fotoId)
     const fpId = previa?.respuestaPregunta.respuestaFormulario.formularioProgramadoId
     if (!previa || !fpId || previa.respuestaPregunta.respuestaFormulario.formularioProgramado?.eliminadoEn) {
       throw new NotFoundError('Foto', String(fotoId))
     }
+    await obrasService.asegurarAcceso(actor, previa.respuestaPregunta.respuestaFormulario.obraId)
     await prisma.$transaction(async (tx) => {
       await registrosRepository.lockRegistro(tx, fpId)
       // Revalida el estado DENTRO del lock: un cierre concurrente no debe permitir
@@ -273,7 +357,19 @@ export const registrosService = {
     if (data.respuesta?.estado !== 'CERRADO') {
       throw new ConflictError('El reporte solo está disponible para registros cerrados.')
     }
-    const pdf = await htmlToPdf(construirHtmlReporte({ ...data, obra: data.programacion.obra, fecha: data.programacion.fecha, fechaLabel: 'Fecha programada' }))
+    // El reporte muestra el cierre: hora en el teléfono vs. llegada al servidor.
+    const sincronizacion = data.respuesta.actualizadoEn
+      ? textoSincronizacion(data.respuesta.cerradoCapturadoEn, data.respuesta.actualizadoEn)
+      : null
+    const pdf = await htmlToPdf(
+      construirHtmlReporte({
+        ...data,
+        obra: data.programacion.obra,
+        fecha: data.programacion.fecha,
+        fechaLabel: 'Fecha programada',
+        sincronizacion,
+      })
+    )
     return { pdf, obraCodigo: data.programacion.obra.codigo }
   },
 }

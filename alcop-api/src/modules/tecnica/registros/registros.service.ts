@@ -8,7 +8,10 @@ import { paginate } from '../../../shared/pagination.js'
 import type { Paginated, PaginationQuery } from '../../../shared/pagination.js'
 import { htmlToPdf } from '../../../shared/pdf.js'
 import { mapValores, tieneValor, validarUnidadesDeObra, type GuardarRespuestasInput } from '../../../shared/respuestas-formulario.js'
+import type { AlcanceObras } from '../../../shared/obra-alcance.js'
+import { asegurarMismoAutor, datosOffline, datosOfflineFoto, esClienteIdDuplicado, sincronizacionRegistro, textoSincronizacion, type CamposOffline, type Creado } from '../../../shared/offline.js'
 import { configuracionService } from '../../nucleo/configuracion/configuracion.service.js'
+import { obrasService } from '../../nucleo/obras/obras.service.js'
 import { construirHtmlReporte } from '../../prevencion/registros/registros.reporte.js'
 import type { AplicarFormularioInput, CerrarRegistroInput, EstadoRegistroTecnico } from './registros.schema.js'
 import { registrosTecnicaRepository as repo } from './registros.repository.js'
@@ -24,7 +27,10 @@ const diaGuardado = (fecha: Date | null): string | null => (fecha ? fecha.toISOS
 const fotoUrl = (id: number) => `/api/tecnica/registros/fotos/${id}`
 const estadoDe = (estado: 'BORRADOR' | 'CERRADO'): EstadoRegistroTecnico => (estado === 'CERRADO' ? 'COMPLETADO' : 'EN_PROGRESO')
 
+type FotoRegistroDTO = { id: number; mimetype: string; orden: number; url: string }
+
 const EDITAR_CERRADO = 'El registro está cerrado; no se puede editar.'
+const OP_APLICAR = 'APLICAR_FORMULARIO_TECNICO'
 const FORM_INACTIVO = 'El formulario está desactivado; no admite respuestas.'
 
 export const registrosTecnicaService = {
@@ -36,24 +42,79 @@ export const registrosTecnicaService = {
    * Aplica un formulario en una obra. Si ya hay un borrador abierto de ese formulario
    * en esa obra lo retoma: hay uno solo abierto a la vez (índice único parcial).
    */
-  async aplicar(input: AplicarFormularioInput, usuarioId: string): Promise<{ id: number; reanudado: boolean }> {
+  async aplicar(input: AplicarFormularioInput, actor: AlcanceObras): Promise<{ id: number; reanudado: boolean }> {
+    // Reintento de la app sin conexión (mismo clienteId): devuelve el ya creado.
+    const previo = await this.registroPorClienteId(input.clienteId, actor)
+    if (previo) return previo
     if (!(await repo.obraViva(input.obraId))) throw new NotFoundError('Obra', String(input.obraId))
+    await obrasService.asegurarAcceso(actor, input.obraId)
     if (!(await repo.formularioAplicable(input.formularioId))) {
       throw new ConflictError('El formulario no se puede aplicar: debe ser de Técnica, estar activo y tener preguntas.')
     }
     const abierto = await repo.borradorAbierto(input.obraId, input.formularioId)
-    if (abierto) return { id: abierto.id, reanudado: true }
+    if (abierto) return this.retomado(abierto.id, input.clienteId, actor)
     try {
-      const creado = await repo.crear({ ...input, usuarioId })
+      const creado = await repo.crear({
+        obraId: input.obraId,
+        formularioId: input.formularioId,
+        usuarioId: actor.usuarioId,
+        ...datosOffline(input),
+      })
       return { id: creado.id, reanudado: false }
     } catch (err) {
+      if (esClienteIdDuplicado(err)) {
+        const otro = await this.registroPorClienteId(input.clienteId, actor)
+        if (otro) return otro
+      }
       // Otro usuario lo abrió al mismo tiempo: se retoma ese borrador.
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
         const otro = await repo.borradorAbierto(input.obraId, input.formularioId)
-        if (otro) return { id: otro.id, reanudado: true }
+        if (otro) return this.retomado(otro.id, input.clienteId, actor)
       }
       throw err
     }
+  },
+
+  /**
+   * Respuesta de "aplicar" cuando se retoma un borrador existente. Con clienteId se
+   * recuerda el resultado: un reintento devuelve este mismo registro aunque otra
+   * persona lo cierre entre medio (QA-OFF-API-006).
+   */
+  async retomado(
+    id: number,
+    clienteId: string | undefined,
+    actor: AlcanceObras
+  ): Promise<{ id: number; reanudado: boolean }> {
+    if (clienteId) {
+      const op = await repo.registrarOperacion({ clienteId, tipo: OP_APLICAR, usuarioId: actor.usuarioId, entidadId: id })
+      // Carrera entre dos reintentos: vale lo que quedó registrado primero.
+      if (op.usuarioId !== actor.usuarioId) throw new ConflictError('El identificador del registro ya está en uso.')
+      return { id: op.entidadId, reanudado: true }
+    }
+    return { id, reanudado: true }
+  },
+
+  /** Registro ya aplicado con ese clienteId (null si no hay). Solo lo reutiliza su autor. */
+  async registroPorClienteId(
+    clienteId: string | undefined,
+    actor: AlcanceObras
+  ): Promise<{ id: number; reanudado: boolean } | null> {
+    if (!clienteId) return null
+    const r = await repo.buscarPorClienteId(clienteId)
+    if (!r) {
+      // ¿Ese clienteId retomó antes un borrador compartido?
+      const op = await repo.buscarOperacion(clienteId)
+      if (!op) return null
+      if (op.tipo !== OP_APLICAR) throw new ConflictError('El identificador del registro ya está en uso.')
+      asegurarMismoAutor(op.usuarioId, actor.usuarioId, 'del registro')
+      const reg = await repo.obraDeRegistro(op.entidadId)
+      if (!reg) throw new NotFoundError('Registro', String(op.entidadId))
+      await obrasService.asegurarAcceso(actor, reg.obraId)
+      return { id: op.entidadId, reanudado: true }
+    }
+    asegurarMismoAutor(r.creadoPor, actor.usuarioId, 'del registro')
+    await obrasService.asegurarAcceso(actor, r.obraId)
+    return { id: r.id, reanudado: true }
   },
 
   async listar(
@@ -99,17 +160,21 @@ export const registrosTecnicaService = {
         valorLoteUnidadId: r.valorLoteUnidadId,
         valorLoteUnidad: r.valorLoteUnidad,
         fotos: r.fotos.map((f) => ({ id: f.id, mimetype: f.mimetype, orden: f.orden, url: fotoUrl(f.id) })),
+        respondidoEn: r.respondidoEn ? r.respondidoEn.toISOString() : null,
       })),
       unidades,
+      sincronizacion: sincronizacionRegistro(reg),
     }
   },
 
   /** Guardado parcial (no exige completar). */
-  async guardar(id: number, input: GuardarRespuestasInput, usuarioId: string): Promise<RegistroTecnicoDetalleDTO> {
+  async guardar(id: number, input: GuardarRespuestasInput, actor: AlcanceObras): Promise<RegistroTecnicoDetalleDTO> {
+    const usuarioId = actor.usuarioId
     await prisma.$transaction(async (tx) => {
       if (!(await repo.lock(tx, id))) throw new NotFoundError('Registro', String(id))
       const reg = await repo.buscar(id, tx)
       if (!reg) throw new NotFoundError('Registro', String(id))
+      await obrasService.asegurarAcceso(actor, reg.obra.id, tx)
       if (reg.estado === 'CERRADO') throw new ConflictError(EDITAR_CERRADO)
       if (!reg.formulario.activo) throw new ConflictError(FORM_INACTIVO)
 
@@ -118,25 +183,37 @@ export const registrosTecnicaService = {
       const aGuardar = input.respuestas.map((item) => {
         const p = preguntas.get(item.preguntaId)
         if (!p) throw new ConflictError(`La pregunta ${item.preguntaId} no pertenece a este formulario.`)
-        return { preguntaId: item.preguntaId, valores: mapValores(p.tipoRespuesta, item, p.opciones) }
+        return {
+          preguntaId: item.preguntaId,
+          valores: mapValores(p.tipoRespuesta, item, p.opciones),
+          respondidoEn: item.respondidoEn ?? null,
+        }
       })
       const unidadesPedidas = aGuardar.map((r) => r.valores.valorLoteUnidadId).filter((uid): uid is number => uid !== null)
       validarUnidadesDeObra(unidadesPedidas, await repo.unidadesVivasDeObra(reg.obra.id, unidadesPedidas, tx))
-      for (const r of aGuardar) await repo.upsertRespuestaPregunta(id, r.preguntaId, r.valores, tx)
+      for (const r of aGuardar) await repo.upsertRespuestaPregunta(id, r.preguntaId, r.valores, tx, r.respondidoEn)
       await repo.tocarRespuesta(id, usuarioId, tx)
     })
     return this.obtener(id)
   },
 
   /** Cierra el registro: exige obligatorias (valores + fotos) y fecha de revisión. */
-  async cerrar(id: number, input: CerrarRegistroInput, usuarioId: string): Promise<RegistroTecnicoDetalleDTO> {
+  /** Idempotente para quien lo cerró: un reintento de la app devuelve el registro sin error. */
+  async cerrar(id: number, input: CerrarRegistroInput, actor: AlcanceObras): Promise<RegistroTecnicoDetalleDTO> {
+    const usuarioId = actor.usuarioId
     if (input.fechaRevision > diaObra(new Date())) throw new ConflictError('La fecha de revisión no puede ser futura.')
 
+    let yaCerrado = false
     await prisma.$transaction(async (tx) => {
       if (!(await repo.lock(tx, id))) throw new NotFoundError('Registro', String(id))
       const reg = await repo.buscar(id, tx)
       if (!reg) throw new NotFoundError('Registro', String(id))
-      if (reg.estado === 'CERRADO') throw new ConflictError('El registro ya está cerrado.')
+      await obrasService.asegurarAcceso(actor, reg.obra.id, tx)
+      if (reg.estado === 'CERRADO') {
+        if (reg.usuarioId !== usuarioId) throw new ConflictError('El registro ya está cerrado.')
+        yaCerrado = true
+        return
+      }
       if (!reg.formulario.activo) throw new ConflictError('El formulario está desactivado; no se puede cerrar.')
 
       const porPregunta = new Map(reg.respuestas.map((r) => [r.preguntaId, r]))
@@ -149,9 +226,9 @@ export const registrosTecnicaService = {
           throw new ConflictError(`Falta la foto obligatoria de: "${p.texto}".`)
         }
       }
-      await repo.cerrar(id, new Date(`${input.fechaRevision}T00:00:00.000Z`), usuarioId, tx)
+      await repo.cerrar(id, new Date(`${input.fechaRevision}T00:00:00.000Z`), usuarioId, tx, input.capturadoEn ?? null)
     })
-    encolarPush({ tipo: 'registro-cerrado', area: 'TECNICA', respuestaId: id, actorId: usuarioId })
+    if (!yaCerrado) encolarPush({ tipo: 'registro-cerrado', area: 'TECNICA', respuestaId: id, actorId: usuarioId })
     return this.obtener(id)
   },
 
@@ -160,8 +237,11 @@ export const registrosTecnicaService = {
     preguntaId: number,
     archivo: { buffer: Buffer } | null,
     calidad: CalidadImagen | null,
-    usuarioId: string
-  ): Promise<{ id: number; mimetype: string; orden: number; url: string }> {
+    offline: CamposOffline,
+    actor: AlcanceObras
+  ): Promise<Creado<FotoRegistroDTO>> {
+    const previa = await this.fotoPorClienteId(offline.clienteId, id, preguntaId, actor)
+    if (previa) return { data: previa, nuevo: false }
     if (!archivo || archivo.buffer.length === 0) throw new BusinessError('ARCHIVO_REQUERIDO', 'Debe adjuntar una imagen.', 422)
     if (archivo.buffer.length > env.IMAGEN_MAX_MB * 1024 * 1024) {
       throw new BusinessError('ARCHIVO_DEMASIADO_GRANDE', `La foto supera el límite de ${env.IMAGEN_MAX_MB} MB. Elige una resolución menor en la cámara e intenta de nuevo.`, 413)
@@ -171,11 +251,49 @@ export const registrosTecnicaService = {
     }
     const calidadEf = calidad ?? (await configuracionService.obtenerCalidadImagen())
     const optimizada = await optimizarImagen(archivo.buffer, calidadEf)
+    try {
+      const foto = await this.guardarFoto(id, preguntaId, optimizada, calidadEf, offline, actor)
+      return { data: foto, nuevo: true }
+    } catch (err) {
+      if (esClienteIdDuplicado(err)) {
+        const otra = await this.fotoPorClienteId(offline.clienteId, id, preguntaId, actor)
+        if (otra) return { data: otra, nuevo: false }
+      }
+      throw err
+    }
+  },
 
+  /** Foto ya subida con ese clienteId a esta pregunta del registro (null si no hay). */
+  async fotoPorClienteId(
+    clienteId: string | undefined,
+    id: number,
+    preguntaId: number,
+    actor: AlcanceObras
+  ): Promise<FotoRegistroDTO | null> {
+    if (!clienteId) return null
+    const f = await repo.buscarFotoPorClienteId(clienteId)
+    if (!f) return null
+    if (f.respuestaPregunta.respuestaFormularioId !== id || f.respuestaPregunta.preguntaId !== preguntaId) {
+      throw new ConflictError('El identificador de la foto ya está en uso.')
+    }
+    asegurarMismoAutor(f.creadoPor, actor.usuarioId, 'de la foto')
+    await obrasService.asegurarAcceso(actor, f.respuestaPregunta.respuestaFormulario.obraId)
+    return { id: f.id, mimetype: f.mimetype, orden: f.orden, url: fotoUrl(f.id) }
+  },
+
+  async guardarFoto(
+    id: number,
+    preguntaId: number,
+    optimizada: Awaited<ReturnType<typeof optimizarImagen>>,
+    calidadEf: CalidadImagen,
+    offline: CamposOffline,
+    actor: AlcanceObras
+  ): Promise<FotoRegistroDTO> {
     return prisma.$transaction(async (tx) => {
       if (!(await repo.lock(tx, id))) throw new NotFoundError('Registro', String(id))
       const reg = await repo.buscar(id, tx)
       if (!reg) throw new NotFoundError('Registro', String(id))
+      await obrasService.asegurarAcceso(actor, reg.obra.id, tx)
       if (reg.estado === 'CERRADO') throw new ConflictError(EDITAR_CERRADO)
       if (!reg.formulario.activo) throw new ConflictError(FORM_INACTIVO)
       const pregunta = reg.formulario.preguntas.find((p) => p.id === preguntaId)
@@ -186,12 +304,20 @@ export const registrosTecnicaService = {
       const orden = await repo.contarFotos(rp.id, tx)
       const foto = await repo.crearFoto(
         rp.id,
-        { mimetype: optimizada.mimetype, calidad: calidadEf, tamano: optimizada.tamano, ancho: optimizada.ancho, alto: optimizada.alto },
+        {
+          mimetype: optimizada.mimetype,
+          calidad: calidadEf,
+          tamano: optimizada.tamano,
+          ancho: optimizada.ancho,
+          alto: optimizada.alto,
+          ...datosOfflineFoto(offline),
+          creadoPor: actor.usuarioId,
+        },
         orden,
         optimizada.buffer,
         tx
       )
-      await repo.tocarRespuesta(id, usuarioId, tx)
+      await repo.tocarRespuesta(id, actor.usuarioId, tx)
       return { ...foto, url: fotoUrl(foto.id) }
     })
   },
@@ -202,9 +328,10 @@ export const registrosTecnicaService = {
     return { datos: Buffer.from(foto.data.datos), mimetype: foto.mimetype }
   },
 
-  async quitarFoto(fotoId: number): Promise<void> {
+  async quitarFoto(fotoId: number, actor: AlcanceObras): Promise<void> {
     const previa = await repo.buscarFotoConRegistro(fotoId)
     if (!previa) throw new NotFoundError('Foto', String(fotoId))
+    await obrasService.asegurarAcceso(actor, previa.respuestaPregunta.respuestaFormulario.obraId)
     const registroId = previa.respuestaPregunta.respuestaFormulario.id
     await prisma.$transaction(async (tx) => {
       await repo.lock(tx, registroId)
@@ -226,6 +353,7 @@ export const registrosTecnicaService = {
         // El reporte formatea días en UTC: se normaliza el día local de aplicación.
         fecha: new Date(`${diaObra(data.fechaHora)}T00:00:00.000Z`),
         fechaLabel: 'Fecha de aplicación',
+        sincronizacion: data.actualizadoEn ? textoSincronizacion(data.cerradoCapturadoEn, data.actualizadoEn) : null,
         formulario: data.formulario,
         respuesta: { estado: data.estado, fechaRevision: data.fechaRevision, usuario: data.usuario, respuestas: data.respuestas },
       })

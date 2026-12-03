@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client'
+import { Prisma, type OrigenRegistro } from '@prisma/client'
 import { prisma } from '../../../lib/prisma.js'
 import type { PaginationQuery } from '../../../shared/pagination.js'
 import { toPrismaRange } from '../../../shared/pagination.js'
@@ -20,6 +20,7 @@ const esRegistroTecnico = {
 
 const respuestaSelect = {
   preguntaId: true,
+  respondidoEn: true,
   valorTexto: true,
   valorNumero: true,
   valorCheckbox: true,
@@ -51,6 +52,7 @@ export const registrosTecnicaRepository = {
   contarFotos: respuestasRepository.contarFotos,
   crearFoto: respuestasRepository.crearFoto,
   borrarFoto: respuestasRepository.borrarFoto,
+  buscarFotoPorClienteId: respuestasRepository.buscarFotoPorClienteId,
   obraViva: respuestasRepository.obraViva,
   unidadesDeObra: respuestasRepository.unidadesDeObra,
   unidadesVivasDeObra: respuestasRepository.unidadesVivasDeObra,
@@ -78,10 +80,49 @@ export const registrosTecnicaRepository = {
     })
   },
 
-  async crear(data: { obraId: number; formularioId: number; usuarioId: string }) {
+  async crear(data: {
+    obraId: number
+    formularioId: number
+    usuarioId: string
+    clienteId: string | null
+    capturadoEn: Date | null
+    origen: OrigenRegistro
+  }) {
     return prisma.respuestaFormulario.create({
-      data: { obraId: data.obraId, formularioId: data.formularioId, usuarioId: data.usuarioId, creadoPor: data.usuarioId },
+      data: {
+        obraId: data.obraId,
+        formularioId: data.formularioId,
+        usuarioId: data.usuarioId,
+        clienteId: data.clienteId,
+        capturadoEn: data.capturadoEn,
+        origen: data.origen,
+        // La fecha de aplicación es la de captura cuando se aplicó sin conexión.
+        ...(data.capturadoEn ? { fechaHora: data.capturadoEn } : {}),
+        creadoPor: data.usuarioId,
+      },
       select: { id: true },
+    })
+  },
+
+  // ─── Envíos ya procesados (QA-OFF-API-006) ─────────────────────────────────
+  async buscarOperacion(clienteId: string) {
+    return prisma.operacionCliente.findUnique({ where: { clienteId } })
+  },
+
+  /** Recuerda a qué registro resolvió un "aplicar" (idempotente ante carreras). */
+  async registrarOperacion(data: { clienteId: string; tipo: string; usuarioId: string; entidadId: number }) {
+    return prisma.operacionCliente.upsert({ where: { clienteId: data.clienteId }, update: {}, create: data })
+  },
+
+  async obraDeRegistro(id: number) {
+    return prisma.respuestaFormulario.findUnique({ where: { id }, select: { obraId: true } })
+  },
+
+  /** Registro técnico por clienteId (reintentos idempotentes de "aplicar"). */
+  async buscarPorClienteId(clienteId: string) {
+    return prisma.respuestaFormulario.findFirst({
+      where: { ...esRegistroTecnico, clienteId },
+      select: { id: true, obraId: true, usuarioId: true, creadoPor: true },
     })
   },
 
@@ -119,8 +160,14 @@ export const registrosTecnicaRepository = {
       select: {
         id: true,
         estado: true,
+        usuarioId: true,
         fechaHora: true,
         fechaRevision: true,
+        origen: true,
+        capturadoEn: true,
+        creadoEn: true,
+        cerradoCapturadoEn: true,
+        actualizadoEn: true,
         obra: obraSelect,
         formulario: { select: { id: true, codigo: true, nombre: true, activo: true, preguntas: preguntaArgs } },
         respuestas: {
@@ -139,6 +186,8 @@ export const registrosTecnicaRepository = {
       where: { ...esRegistroTecnico, id },
       select: {
         estado: true,
+        cerradoCapturadoEn: true,
+        actualizadoEn: true,
         fechaHora: true,
         fechaRevision: true,
         obra: { select: { codigo: true, nombre: true } },
@@ -171,7 +220,7 @@ export const registrosTecnicaRepository = {
   async buscarFotoConRegistro(fotoId: number, db: DbClient = prisma) {
     return db.respuestaPreguntaFoto.findFirst({
       where: { id: fotoId, respuestaPregunta: { respuestaFormulario: esRegistroTecnico } },
-      select: { respuestaPregunta: { select: { respuestaFormulario: { select: { id: true, estado: true } } } } },
+      select: { respuestaPregunta: { select: { respuestaFormulario: { select: { id: true, estado: true, obraId: true } } } } },
     })
   },
 }

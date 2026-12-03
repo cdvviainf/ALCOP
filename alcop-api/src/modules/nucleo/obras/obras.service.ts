@@ -1,6 +1,6 @@
 import { Prisma, type Obra, type RolObra } from '@prisma/client'
 import { prisma } from '../../../lib/prisma.js'
-import { BusinessError, ConflictError, NotFoundError } from '../../../shared/errors.js'
+import { BusinessError, ConflictError, ForbiddenError, NotFoundError } from '../../../shared/errors.js'
 import { paginate } from '../../../shared/pagination.js'
 import type { Paginated, PaginationQuery } from '../../../shared/pagination.js'
 import type { AlcanceObras } from '../../../shared/obra-alcance.js'
@@ -152,6 +152,21 @@ function validarAccesoParaRol(
 }
 
 export const obrasService = {
+  /**
+   * Exige acceso vivo a la obra (UsuarioObra) para escribir en ella; esAdmin pasa
+   * siempre (decisión 11-11-2026, aplicada a escrituras con Docs/app-movil-offline.md §4.3-9).
+   */
+  async asegurarAcceso(
+    alcance: AlcanceObras,
+    obraId: number,
+    db: Prisma.TransactionClient | typeof prisma = prisma
+  ): Promise<void> {
+    if (alcance.esAdmin) return
+    if (!(await obrasRepository.tieneAcceso(obraId, alcance.usuarioId, db))) {
+      throw new ForbiddenError('No tienes acceso a esta obra.')
+    }
+  },
+
   /** Solo las obras visibles para el alcance (acceso UsuarioObra; esAdmin ve todas). */
   async listar(pagination: PaginationQuery, alcance: AlcanceObras, q?: string): Promise<Paginated<ObraDTO>> {
     const { rows, total } = await obrasRepository.listar(pagination, alcance, q)

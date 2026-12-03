@@ -1,6 +1,8 @@
 import type { FastifyReply, FastifyRequest } from 'fastify'
 import type { CalidadImagen } from '@prisma/client'
-import { BusinessError, UnauthorizedError } from '../../../shared/errors.js'
+import { BusinessError } from '../../../shared/errors.js'
+import { alcanceDe } from '../../../shared/obra-alcance.js'
+import { camposOfflineDeMultipart } from '../../../shared/offline.js'
 import {
   actualizarHallazgoSchema,
   actualizarVisitaSchema,
@@ -103,35 +105,36 @@ export const visitasController = {
   },
 
   async crear(request: FastifyRequest, reply: FastifyReply) {
-    if (!request.usuarioId) throw new UnauthorizedError()
+    const actor = alcanceDe(request)
     const data = crearVisitaSchema.parse(request.body)
-    return reply.status(201).send(await visitasService.crear(data, request.usuarioId))
+    const r = await visitasService.crear(data, actor)
+    return reply.status(r.nuevo ? 201 : 200).send(r.data)
   },
 
   async actualizar(request: FastifyRequest, reply: FastifyReply) {
-    if (!request.usuarioId) throw new UnauthorizedError()
+    const actor = alcanceDe(request)
     const { id } = visitaIdParamSchema.parse(request.params)
     const data = actualizarVisitaSchema.parse(request.body)
-    return reply.send(await visitasService.actualizar(id, data, request.usuarioId))
+    return reply.send(await visitasService.actualizar(id, data, actor))
   },
 
   async finalizar(request: FastifyRequest, reply: FastifyReply) {
-    if (!request.usuarioId) throw new UnauthorizedError()
+    const actor = alcanceDe(request)
     const { id } = visitaIdParamSchema.parse(request.params)
     const data = finalizarVisitaSchema.parse(request.body)
-    return reply.send(await visitasService.finalizar(id, data, request.usuarioId))
+    return reply.send(await visitasService.finalizar(id, data, actor))
   },
 
   async eliminar(request: FastifyRequest, reply: FastifyReply) {
-    if (!request.usuarioId) throw new UnauthorizedError()
+    const actor = alcanceDe(request)
     const { id } = visitaIdParamSchema.parse(request.params)
-    await visitasService.eliminar(id, request.usuarioId)
+    await visitasService.eliminar(id, actor)
     return reply.status(204).send()
   },
 
   // ─── Hallazgos ─────────────────────────────────────────────────────────────
   async agregarHallazgo(request: FastifyRequest, reply: FastifyReply) {
-    if (!request.usuarioId) throw new UnauthorizedError()
+    const actor = alcanceDe(request)
     const { id } = visitaIdParamSchema.parse(request.params)
     // Las fotos viajan en el mismo alta (multipart): campos + archivos `imagen`.
     const { campos, archivos } = await parseMultipartMulti(request)
@@ -141,33 +144,36 @@ export const visitasController = {
       tipoHallazgoId: campos.tipoHallazgoId || undefined,
       comentario: campos.comentario,
     })
+    const offline = camposOfflineDeMultipart(campos)
     let calidad: CalidadImagen | null = null
     if (campos.calidad) calidad = calidadImagenSchema.parse(campos.calidad)
-    return reply.status(201).send(await visitasService.agregarHallazgo(id, data, archivos, calidad))
+    const r = await visitasService.agregarHallazgo(id, data, offline, archivos, calidad, actor)
+    return reply.status(r.nuevo ? 201 : 200).send(r.data)
   },
 
   async actualizarHallazgo(request: FastifyRequest, reply: FastifyReply) {
-    if (!request.usuarioId) throw new UnauthorizedError()
+    const actor = alcanceDe(request)
     const { id, hallazgoId } = hallazgoParamSchema.parse(request.params)
     const data = actualizarHallazgoSchema.parse(request.body)
-    return reply.send(await visitasService.actualizarHallazgo(id, hallazgoId, data))
+    return reply.send(await visitasService.actualizarHallazgo(id, hallazgoId, data, actor))
   },
 
   async quitarHallazgo(request: FastifyRequest, reply: FastifyReply) {
-    if (!request.usuarioId) throw new UnauthorizedError()
+    const actor = alcanceDe(request)
     const { id, hallazgoId } = hallazgoParamSchema.parse(request.params)
-    await visitasService.quitarHallazgo(id, hallazgoId)
+    await visitasService.quitarHallazgo(id, hallazgoId, actor)
     return reply.status(204).send()
   },
 
   // ─── Fotos ─────────────────────────────────────────────────────────────────
   async agregarFoto(request: FastifyRequest, reply: FastifyReply) {
-    if (!request.usuarioId) throw new UnauthorizedError()
+    const actor = alcanceDe(request)
     const { hallazgoId } = hallazgoIdParamSchema.parse(request.params)
     const { campos, archivo } = await parseMultipart(request)
     let calidad: CalidadImagen | null = null
     if (campos.calidad) calidad = calidadImagenSchema.parse(campos.calidad)
-    return reply.status(201).send(await visitasService.agregarFoto(hallazgoId, archivo, calidad))
+    const r = await visitasService.agregarFoto(hallazgoId, archivo, calidad, camposOfflineDeMultipart(campos), actor)
+    return reply.status(r.nuevo ? 201 : 200).send(r.data)
   },
 
   async descargarFoto(request: FastifyRequest, reply: FastifyReply) {
@@ -179,9 +185,9 @@ export const visitasController = {
   },
 
   async quitarFoto(request: FastifyRequest, reply: FastifyReply) {
-    if (!request.usuarioId) throw new UnauthorizedError()
+    const actor = alcanceDe(request)
     const { fotoId } = fotoIdParamSchema.parse(request.params)
-    await visitasService.quitarFoto(fotoId)
+    await visitasService.quitarFoto(fotoId, actor)
     return reply.status(204).send()
   },
 }

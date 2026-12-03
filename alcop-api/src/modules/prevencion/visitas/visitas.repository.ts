@@ -1,4 +1,4 @@
-import type { CalidadImagen, Prisma } from '@prisma/client'
+import type { CalidadImagen, OrigenRegistro, Prisma } from '@prisma/client'
 import { prisma } from '../../../lib/prisma.js'
 import type { PaginationQuery } from '../../../shared/pagination.js'
 import { toPrismaRange } from '../../../shared/pagination.js'
@@ -127,7 +127,12 @@ export const visitasRepository = {
     return rows.length > 0
   },
 
-  async crear(data: CrearVisitaInput, usuarioId: string, db: DbClient = prisma) {
+  async crear(
+    data: CrearVisitaInput,
+    offline: { clienteId: string | null; capturadoEn: Date | null; origen: OrigenRegistro },
+    usuarioId: string,
+    db: DbClient = prisma
+  ) {
     return db.visitaPrevencion.create({
       data: {
         obraId: data.obraId,
@@ -135,10 +140,33 @@ export const visitasRepository = {
         fecha: data.fecha,
         horaInicio: data.horaInicio ?? null,
         horaTermino: data.horaTermino ?? null,
+        ...offline,
         creadoPor: usuarioId,
       },
       include: detalleInclude,
     })
+  },
+
+  /** Visita por clienteId (incluye eliminadas: un reintento no debe recrearla). */
+  async buscarPorClienteId(clienteId: string) {
+    return prisma.visitaPrevencion.findUnique({
+      where: { clienteId },
+      select: { id: true, obraId: true, usuarioId: true, eliminadoEn: true },
+    })
+  },
+
+  /** Bloquea la visita (FOR UPDATE): estado, horas y último autor (finalizar idempotente). */
+  async lock(tx: Prisma.TransactionClient, visitaId: number) {
+    const rows = await tx.$queryRaw<
+      Array<{
+        obraId: number
+        estado: 'EN_CURSO' | 'FINALIZADA'
+        horaInicio: string | null
+        horaTermino: string | null
+        actualizadoPor: string | null
+      }>
+    >`SELECT "obraId", estado, "horaInicio", "horaTermino", "actualizadoPor" FROM "VisitaPrevencion" WHERE id = ${visitaId} AND "eliminadoEn" IS NULL FOR UPDATE`
+    return rows[0] ?? null
   },
 
   async actualizar(id: number, data: ActualizarVisitaInput, actualizadoPor: string, db: DbClient = prisma) {
@@ -202,6 +230,9 @@ export const visitasRepository = {
       plazoUnidad: 'DIAS' | 'HORAS'
       comentario: string
       creadoPor: string
+      clienteId: string | null
+      capturadoEn: Date | null
+      origen: OrigenRegistro
     },
     orden: number,
     db: DbClient = prisma
@@ -209,6 +240,33 @@ export const visitasRepository = {
     return db.hallazgoPrevencion.create({
       data: { visitaId, ...data, orden },
       include: hallazgoInclude,
+    })
+  },
+
+  /** Hallazgo por clienteId (incluye eliminados) — reintentos idempotentes. */
+  async buscarHallazgoPorClienteId(clienteId: string) {
+    return prisma.hallazgoPrevencion.findUnique({
+      where: { clienteId },
+      select: { id: true, visitaId: true, eliminadoEn: true, creadoPor: true, visita: { select: { obraId: true } } },
+    })
+  },
+
+  /** Foto por clienteId (metadata) — reintentos idempotentes de la subida. */
+  async buscarFotoPorClienteId(clienteId: string) {
+    return prisma.hallazgoPrevencionFoto.findUnique({
+      where: { clienteId },
+      select: {
+        id: true,
+        hallazgoId: true,
+        mimetype: true,
+        calidad: true,
+        tamano: true,
+        ancho: true,
+        alto: true,
+        orden: true,
+        creadoPor: true,
+        hallazgo: { select: { visita: { select: { obraId: true } } } },
+      },
     })
   },
 
@@ -262,7 +320,17 @@ export const visitasRepository = {
 
   async crearFoto(
     hallazgoId: number,
-    meta: { mimetype: string; calidad: CalidadImagen; tamano: number; ancho: number | null; alto: number | null },
+    meta: {
+      mimetype: string
+      calidad: CalidadImagen
+      tamano: number
+      ancho: number | null
+      alto: number | null
+      clienteId?: string | null
+      capturadoEn?: Date | null
+      origen?: OrigenRegistro
+      creadoPor?: string | null
+    },
     orden: number,
     datos: Buffer,
     db: DbClient = prisma
@@ -275,6 +343,10 @@ export const visitasRepository = {
         tamano: meta.tamano,
         ancho: meta.ancho,
         alto: meta.alto,
+        clienteId: meta.clienteId ?? null,
+        capturadoEn: meta.capturadoEn ?? null,
+        ...(meta.origen ? { origen: meta.origen } : {}),
+        creadoPor: meta.creadoPor ?? null,
         orden,
         data: { create: { datos } },
       },

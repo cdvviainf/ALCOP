@@ -7,6 +7,8 @@ export interface ReporteData {
   fecha: Date
   /** Etiqueta de la fecha: programada (Prevención) o de aplicación (Técnica). */
   fechaLabel: string
+  /** "Realizado … · sincronizado …" si se cerró sin conexión (app-movil-offline §4.3-5). */
+  sincronizacion?: string | null
   formulario: {
     codigo: string
     nombre: string
@@ -119,6 +121,7 @@ export function construirHtmlReporte(reg: ReporteData): string {
     <tr><td class="k">${esc(reg.fechaLabel)}</td><td>${fechaCorta(reg.fecha)}</td></tr>
     <tr><td class="k">Fecha de revisión</td><td>${reg.respuesta?.fechaRevision ? fechaCorta(reg.respuesta.fechaRevision) : '—'}</td></tr>
     <tr><td class="k">Completado por</td><td>${reg.respuesta ? esc(reg.respuesta.usuario.nombre) : '—'}</td></tr>
+    ${reg.sincronizacion ? `<tr><td class="k">Sin conexión</td><td>${esc(reg.sincronizacion)}</td></tr>` : ''}
   </table>
 
   <h2>Respuestas</h2>

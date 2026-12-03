@@ -1,6 +1,7 @@
 import type { Prisma, TipoRespuesta } from '@prisma/client'
 import { z } from 'zod'
 import { BusinessError } from './errors.js'
+import { capturadoEnSchema, origenSchema } from './offline.js'
 
 /** Reglas de respuesta comunes a Registro Prevención y Registro Técnico. */
 
@@ -13,10 +14,17 @@ const respuestaItemSchema = z.object({
   valorCheckbox: z.string().trim().max(500).nullable().optional(),
   valorSeleccionMultiple: z.array(z.string().trim().min(1)).optional(),
   valorLoteUnidadId: z.coerce.number().int().positive().nullable().optional(),
+  // Modo sin conexión: cuándo se respondió en el teléfono (Docs/app-movil-offline.md §4.3).
+  respondidoEn: capturadoEnSchema.optional(),
 })
 
+// Guardado PARCIAL: solo se escriben las preguntas enviadas; las demás no se tocan
+// (así dos personas en el mismo registro no se pisan — app-movil-offline.md R-4/R-5).
+// `capturadoEn`/`origen` aplican solo si este guardado crea el registro.
 export const guardarRespuestasSchema = z.object({
   respuestas: z.array(respuestaItemSchema).default([]),
+  capturadoEn: capturadoEnSchema.optional(),
+  origen: origenSchema.optional(),
 })
 
 export type GuardarRespuestasInput = z.infer<typeof guardarRespuestasSchema>

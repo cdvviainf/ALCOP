@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { camposOfflineSchema } from '../../../shared/offline.js'
 import { paginationQuerySchema } from '../../../shared/pagination.js'
 
 const horaSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Hora inválida (formato HH:MM)')
@@ -37,6 +38,7 @@ export const hallazgoIdParamSchema = z.object({
   hallazgoId: z.coerce.number().int().positive(),
 })
 
+// Acepta los campos del modo sin conexión (clienteId/capturadoEn/origen).
 export const crearVisitaSchema = z
   .object({
     obraId: z.coerce.number().int().positive(),
@@ -44,6 +46,7 @@ export const crearVisitaSchema = z
     horaInicio: horaSchema.nullable().optional(),
     horaTermino: horaSchema.nullable().optional(),
   })
+  .merge(camposOfflineSchema)
   .refine(horasCoherentes, MSG_HORAS)
 
 export const actualizarVisitaSchema = z

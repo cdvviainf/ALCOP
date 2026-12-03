@@ -226,6 +226,7 @@ alcop-web/
 | `reportes.md` | Pendiente de spec | Reporte (PDF generado), vínculo a Formulario/Visita/Hallazgo/AnalisisIA |
 | `alertas.md` | Pendiente de spec | Notificación por obra (Administrador, Jefe de Terreno, Prevencionista) |
 | `app-movil.md` | **v0.1 (12-11-2026)** — Etapa 2 activa; pantallas de terreno (27-11) y push (29-11) implementadas | DispositivoPush (push, cola BullMQ `push` + recordatorio diario); pantallas de terreno sobre la API existente |
+| `app-movil-offline.md` | **v0.2 (03-12-2026)** — modo sin conexión aprobado (cambio de alcance; cobro por definir); Ola 1 API implementada | Local: SQLite (trabajo abierto + cola + fotos). API: `clienteId` idempotente, `capturadoEn`, parche de respuestas, `GET /api/movil/paquete` |
 
 > Cada spec sigue el formato canónico de 10 secciones usado en FAS: Propósito, Actores, Glosario, Modelo de Datos, Flujos, Reglas, Validaciones, Estados, Integraciones, Pendientes.
 

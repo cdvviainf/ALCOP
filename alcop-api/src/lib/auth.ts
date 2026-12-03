@@ -16,6 +16,13 @@ export const auth = betterAuth({
     enabled: true,
     minPasswordLength: 8,
   },
+  // Sesión de 30 días que se renueva con el uso (cada 24 h): un usuario de terreno
+  // puede pasar días sin señal sin perder la sesión ni su cola de cambios
+  // (Docs/app-movil-offline.md §10, aprobado 03-12-2026). Aplica también a la web.
+  session: {
+    expiresIn: 60 * 60 * 24 * 30,
+    updateAge: 60 * 60 * 24,
+  },
   // App móvil (Docs/app-movil.md): el plugin expo() acepta el origen de la app
   // nativa (esquema alcop://). En desarrollo también Expo Go (exp://).
   plugins: [expo()],

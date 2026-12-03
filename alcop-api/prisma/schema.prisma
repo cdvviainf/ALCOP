@@ -384,6 +384,13 @@ model Pregunta {
 
 // Estado de llenado de un registro (Docs/registros-prevencion.md). BORRADOR admite
 // guardado parcial; CERRADO exige todas las obligatorias (respuestas + fotos).
+// Por dónde se creó un registro (Docs/app-movil-offline.md §4.3).
+enum OrigenRegistro {
+  WEB
+  APP
+  APP_OFFLINE
+}
+
 enum EstadoRespuesta {
   BORRADOR
   CERRADO
@@ -404,6 +411,13 @@ model RespuestaFormulario {
   // Fecha de revisión que el usuario informa al cerrar el registro.
   fechaRevision          DateTime?
   fechaHora              DateTime              @default(now())
+  // Modo sin conexión (Docs/app-movil-offline.md §4.3): id generado por el cliente
+  // (idempotencia), hora de captura en el teléfono y origen. creadoEn = llegada al servidor.
+  clienteId              String?               @unique @db.Uuid
+  capturadoEn            DateTime?
+  origen                 OrigenRegistro        @default(WEB)
+  // Hora de captura del cierre hecho en el teléfono (el cierre en el servidor queda en actualizadoEn).
+  cerradoCapturadoEn     DateTime?
   respuestas             RespuestaPregunta[]
   creadoEn               DateTime              @default(now())
   creadoPor              String?
@@ -424,6 +438,8 @@ model RespuestaPregunta {
   // Respuesta de una pregunta LOTE_UNIDAD (unidad de la obra del registro).
   valorLoteUnidadId      Int?
   valorLoteUnidad        LoteUnidad?             @relation(fields: [valorLoteUnidadId], references: [id])
+  // Cuándo se respondió en el teléfono (modo sin conexión); null = guardado en línea.
+  respondidoEn           DateTime?
   fotos                  RespuestaPreguntaFoto[]
 
   @@unique([respuestaFormularioId, preguntaId])
@@ -443,6 +459,12 @@ model RespuestaPreguntaFoto {
   alto                Int?
   orden               Int                        @default(0)
   data                RespuestaPreguntaFotoData?
+  // Modo sin conexión (Docs/app-movil-offline.md §4.3).
+  clienteId           String?                    @unique @db.Uuid
+  capturadoEn         DateTime?
+  origen              OrigenRegistro             @default(WEB)
+  // Autor: un reintento offline solo reutiliza la foto de su autor.
+  creadoPor           String?
   creadoEn            DateTime                   @default(now())
 }
 
@@ -612,6 +634,11 @@ model VisitaTecnica {
   estado         EstadoVisita      @default(EN_CURSO)
   resumenFinal   String?
   hallazgos      HallazgoTecnico[]
+  // Modo sin conexión (Docs/app-movil-offline.md §4.3): id generado por el cliente
+  // (idempotencia), hora de captura en el teléfono y origen. creadoEn = llegada al servidor.
+  clienteId      String?           @unique @db.Uuid
+  capturadoEn    DateTime?
+  origen         OrigenRegistro    @default(WEB)
   creadoEn       DateTime          @default(now())
   creadoPor      String?
   actualizadoEn  DateTime?         @updatedAt
@@ -633,23 +660,36 @@ model HallazgoTecnico {
   comentario     String?
   orden          Int                  @default(0)
   fotos          HallazgoFoto[]
+  // Modo sin conexión (Docs/app-movil-offline.md §4.3): id generado por el cliente
+  // (idempotencia), hora de captura en el teléfono y origen. creadoEn = llegada al servidor.
+  clienteId      String?              @unique @db.Uuid
+  capturadoEn    DateTime?
+  origen         OrigenRegistro       @default(WEB)
+  // Autor: un reintento offline solo reutiliza lo propio.
+  creadoPor      String?
   creadoEn       DateTime             @default(now())
   eliminadoEn    DateTime?
 }
 
 // Metadata de la foto (sin el binario → no se arrastra en listados).
 model HallazgoFoto {
-  id         Int               @id @default(autoincrement())
-  hallazgoId Int
-  hallazgo   HallazgoTecnico   @relation(fields: [hallazgoId], references: [id])
-  mimetype   String
-  calidad    CalidadImagen
-  tamano     Int
-  ancho      Int?
-  alto       Int?
-  orden      Int               @default(0)
-  data       HallazgoFotoData?
-  creadoEn   DateTime          @default(now())
+  id          Int               @id @default(autoincrement())
+  hallazgoId  Int
+  hallazgo    HallazgoTecnico   @relation(fields: [hallazgoId], references: [id])
+  mimetype    String
+  calidad     CalidadImagen
+  tamano      Int
+  ancho       Int?
+  alto        Int?
+  orden       Int               @default(0)
+  data        HallazgoFotoData?
+  // Modo sin conexión (Docs/app-movil-offline.md §4.3).
+  clienteId   String?           @unique @db.Uuid
+  capturadoEn DateTime?
+  origen      OrigenRegistro    @default(WEB)
+  // Autor: un reintento offline solo reutiliza la foto de su autor.
+  creadoPor   String?
+  creadoEn    DateTime          @default(now())
 }
 
 // Binario de la foto EN LA BD (bytea), tabla separada (patrón PDF procedimientos).
@@ -682,6 +722,11 @@ model VisitaPrevencion {
   estado         EstadoVisita         @default(EN_CURSO)
   resumenFinal   String?
   hallazgos      HallazgoPrevencion[]
+  // Modo sin conexión (Docs/app-movil-offline.md §4.3): id generado por el cliente
+  // (idempotencia), hora de captura en el teléfono y origen. creadoEn = llegada al servidor.
+  clienteId      String?              @unique @db.Uuid
+  capturadoEn    DateTime?
+  origen         OrigenRegistro       @default(WEB)
   creadoEn       DateTime             @default(now())
   creadoPor      String?
   actualizadoEn  DateTime?            @updatedAt
@@ -705,6 +750,11 @@ model HallazgoPrevencion {
   comentario     String // obligatorio
   orden          Int                      @default(0)
   fotos          HallazgoPrevencionFoto[]
+  // Modo sin conexión (Docs/app-movil-offline.md §4.3): id generado por el cliente
+  // (idempotencia), hora de captura en el teléfono y origen. creadoEn = llegada al servidor.
+  clienteId      String?                  @unique @db.Uuid
+  capturadoEn    DateTime?
+  origen         OrigenRegistro           @default(WEB)
   // Auditoría completa (nucleo-compartido.md §6 — tabla nueva, QA-OKA-019).
   creadoEn       DateTime                 @default(now())
   creadoPor      String?
@@ -716,17 +766,23 @@ model HallazgoPrevencion {
 
 // Metadata de la foto (sin el binario → no se arrastra en listados).
 model HallazgoPrevencionFoto {
-  id         Int                         @id @default(autoincrement())
-  hallazgoId Int
-  hallazgo   HallazgoPrevencion          @relation(fields: [hallazgoId], references: [id])
-  mimetype   String
-  calidad    CalidadImagen
-  tamano     Int
-  ancho      Int?
-  alto       Int?
-  orden      Int                         @default(0)
-  data       HallazgoPrevencionFotoData?
-  creadoEn   DateTime                    @default(now())
+  id          Int                         @id @default(autoincrement())
+  hallazgoId  Int
+  hallazgo    HallazgoPrevencion          @relation(fields: [hallazgoId], references: [id])
+  mimetype    String
+  calidad     CalidadImagen
+  tamano      Int
+  ancho       Int?
+  alto        Int?
+  orden       Int                         @default(0)
+  data        HallazgoPrevencionFotoData?
+  // Modo sin conexión (Docs/app-movil-offline.md §4.3).
+  clienteId   String?                     @unique @db.Uuid
+  capturadoEn DateTime?
+  origen      OrigenRegistro              @default(WEB)
+  // Autor: un reintento offline solo reutiliza la foto de su autor.
+  creadoPor   String?
+  creadoEn    DateTime                    @default(now())
 }
 
 // Binario de la foto EN LA BD (bytea), tabla separada (patrón de técnica).
@@ -827,4 +883,17 @@ model DispositivoPush {
   eliminadoPor  String?
 
   @@index([usuarioId])
+}
+
+// ─── Modo sin conexión: envíos ya procesados (Docs/app-movil-offline.md §4.3-2) ──
+// Registra el clienteId de operaciones que pueden RESOLVER a una entidad existente
+// (hoy: aplicar formulario técnico, que puede retomar un borrador compartido). Así
+// un reintento con el mismo clienteId devuelve siempre la misma entidad, aunque el
+// borrador retomado ya se haya cerrado (QA-OFF-API-006).
+model OperacionCliente {
+  clienteId String   @id @db.Uuid
+  tipo      String // p. ej. "APLICAR_FORMULARIO_TECNICO"
+  usuarioId String
+  entidadId Int
+  creadoEn  DateTime @default(now())
 }

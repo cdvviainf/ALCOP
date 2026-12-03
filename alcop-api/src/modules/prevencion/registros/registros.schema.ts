@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { capturadoEnSchema } from '../../../shared/offline.js'
 import { paginationQuerySchema } from '../../../shared/pagination.js'
 import { guardarRespuestasSchema, type GuardarRespuestasInput, type RespuestaItemInput } from '../../../shared/respuestas-formulario.js'
 
@@ -37,6 +38,8 @@ export const fotoIdParamSchema = z.object({
 
 export const cerrarRegistroSchema = z.object({
   fechaRevision: diaSchema,
+  // Modo sin conexión: cuándo se cerró en el teléfono.
+  capturadoEn: capturadoEnSchema.optional(),
 })
 
 export type ListarRegistrosQuery = z.infer<typeof listarRegistrosQuerySchema>
