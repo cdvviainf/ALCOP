@@ -1,80 +1,99 @@
-import { useState } from 'react'
-import { Alert, KeyboardAvoidingView, Platform, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { useCallback, useEffect, useState } from 'react'
+import { Alert, Image, KeyboardAvoidingView, Platform, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
+import { EstadoEnvio } from '@/components/sync'
 import { Aviso, Boton, Campo, Cargando, FotoRemota, Insignia, Tarjeta, TituloSeccion, ui } from '@/components/ui'
-import { api, mensajeDeError } from '@/lib/api'
-import { fechaCl, horaActual, hoyIso } from '@/lib/fechas'
+import { api } from '@/lib/api'
+import { fechaCl } from '@/lib/fechas'
 import { puede, useMe } from '@/lib/me'
+import { ErrorAccion, finalizarVisita, quitarHallazgo } from '@/lib/offline/acciones'
+import { useLocal } from '@/lib/offline/eventos'
+import { hayRed, useRed } from '@/lib/offline/red'
+import { esClaveLocal, guardarVisitaServidor, leerVisita, type Hallazgo, type HallazgoVista } from '@/lib/offline/repo'
+import { sincronizar } from '@/lib/offline/sync'
 import { AREA, esArea, type HallazgoPrevencion, type HallazgoTecnico, type VisitaDetalle } from '@/lib/tipos'
 import { colors } from '@/lib/theme'
 
-type Hallazgo = HallazgoTecnico | HallazgoPrevencion
+/**
+ * Trae la copia del servidor (si hay red) y la guarda en el teléfono. La pantalla
+ * siempre lee del repositorio local, que junta esa copia con lo pendiente.
+ */
+function useRefrescarVisita(area: 'TECNICA' | 'PREVENCION', param: string) {
+  const [estado, setEstado] = useState<{ cargando: boolean; error: boolean }>({ cargando: false, error: false })
+  const refrescar = useCallback(async () => {
+    if (esClaveLocal(param) || !hayRed()) return
+    setEstado({ cargando: true, error: false })
+    try {
+      const v = await api.get(`${AREA[area].visitas}/${param}`).json<VisitaDetalle<Hallazgo>>()
+      await guardarVisitaServidor(area, v)
+      setEstado({ cargando: false, error: false })
+    } catch {
+      setEstado({ cargando: false, error: true })
+    }
+  }, [area, param])
+  useEffect(() => {
+    void refrescar()
+  }, [refrescar])
+  return { ...estado, refrescar }
+}
 
-/** Detalle de una visita: registros con fotos, agregar/quitar y finalizar. */
+/** Detalle de una visita: registros con fotos, agregar/quitar y finalizar (con o sin red). */
 export default function VisitaDetallePantalla() {
   const params = useLocalSearchParams<{ area: string; id: string }>()
   const area = esArea(params.area) ? params.area : 'TECNICA'
-  const id = Number(params.id)
+  const param = String(params.id)
   const cfg = AREA[area]
   const router = useRouter()
-  const queryClient = useQueryClient()
   const { data: me } = useMe()
+  const red = useRed()
 
-  const { data: v, isLoading, isError, refetch, isRefetching } = useQuery({
-    queryKey: ['visita', area, id],
-    queryFn: () => api.get(`${cfg.visitas}/${id}`).json<VisitaDetalle<Hallazgo>>(),
-  })
+  const { data: v, cargando } = useLocal(() => leerVisita(area, param), [area, param])
+  const remoto = useRefrescarVisita(area, param)
 
   const [resumen, setResumen] = useState('')
   const [error, setError] = useState<string | null>(null)
 
-  const invalidar = () => {
-    void queryClient.invalidateQueries({ queryKey: ['visita', area, id] })
-    void queryClient.invalidateQueries({ queryKey: ['visitas'] })
-    void queryClient.invalidateQueries({ queryKey: ['dashboard'] })
-  }
-
-  const quitar = useMutation({
-    mutationFn: (hid: number) => api.delete(`${cfg.visitas}/${id}/hallazgos/${hid}`),
-    onSuccess: invalidar,
-    onError: async (err) => Alert.alert('Error', await mensajeDeError(err, 'No se pudo quitar el registro.')),
-  })
-
-  const finalizar = useMutation({
-    mutationFn: async () => {
-      // Visita de hoy sin hora de término: se registra la hora actual (si falla, igual
-      // se finaliza; la hora se puede corregir desde la web).
-      const ahora = horaActual()
-      if (v && !v.horaTermino && v.fecha.slice(0, 10) === hoyIso() && (!v.horaInicio || v.horaInicio <= ahora)) {
-        await api.patch(`${cfg.visitas}/${id}`, { json: { horaTermino: ahora } }).catch(() => undefined)
-      }
-      return api.post(`${cfg.visitas}/${id}/finalizar`, { json: { resumenFinal: resumen.trim() || null } }).json()
-    },
-    onSuccess: () => {
-      invalidar()
-      Alert.alert('Visita finalizada', 'La visita quedó registrada.')
-    },
-    onError: async (err) => setError(await mensajeDeError(err, 'No se pudo finalizar la visita.')),
-  })
-
-  if (isLoading) return <Cargando />
-  if (isError || !v) return <Aviso tono="error" texto="No se pudo cargar la visita." />
+  if (!v && (cargando || remoto.cargando)) return <Cargando />
+  if (!v)
+    return (
+      <View style={ui.contenido}>
+        <Aviso tono="error" texto={red ? 'No se pudo cargar la visita.' : 'Esta visita no está disponible sin conexión.'} />
+      </View>
+    )
 
   const editable = v.estado === 'EN_CURSO' && puede(me, [cfg.fnVisitas], 'TOTAL')
 
-  const confirmarQuitar = (hid: number) =>
+  const quitar = async (h: HallazgoVista) => {
+    try {
+      await quitarHallazgo(v, { clave: h.clave, local: h.local, id: h.h.id })
+    } catch (err) {
+      Alert.alert('Error', err instanceof ErrorAccion ? err.message : 'No se pudo quitar el registro.')
+    }
+  }
+
+  const confirmarQuitar = (h: HallazgoVista) =>
     Alert.alert('Quitar registro', '¿Quitar este registro y sus fotos?', [
       { text: 'Cancelar', style: 'cancel' },
-      { text: 'Quitar', style: 'destructive', onPress: () => quitar.mutate(hid) },
+      { text: 'Quitar', style: 'destructive', onPress: () => void quitar(h) },
     ])
 
   const confirmarFinalizar = () => {
     setError(null)
     Alert.alert('Finalizar visita', 'Después de finalizar no se pueden agregar ni quitar registros.', [
       { text: 'Cancelar', style: 'cancel' },
-      { text: 'Finalizar', onPress: () => finalizar.mutate() },
+      {
+        text: 'Finalizar',
+        onPress: () =>
+          void finalizarVisita(v, resumen.trim() || null)
+            .then(() =>
+              Alert.alert(
+                'Visita finalizada',
+                hayRed() ? 'La visita quedó registrada.' : 'Quedó finalizada en el teléfono; se enviará cuando vuelva la señal.'
+              )
+            )
+            .catch(() => setError('No se pudo finalizar la visita.')),
+      },
     ])
   }
 
@@ -84,7 +103,13 @@ export default function VisitaDetallePantalla() {
       <ScrollView
         contentContainerStyle={ui.contenido}
         keyboardShouldPersistTaps="handled"
-        refreshControl={<RefreshControl refreshing={isRefetching} onRefresh={() => void refetch()} tintColor={colors.primary} />}
+        refreshControl={
+          <RefreshControl
+            refreshing={remoto.cargando}
+            onRefresh={() => void sincronizar({ forzar: true }).then(remoto.refrescar)}
+            tintColor={colors.primary}
+          />
+        }
       >
         <Tarjeta style={{ gap: 4 }}>
           <View style={styles.fila}>
@@ -101,25 +126,39 @@ export default function VisitaDetallePantalla() {
           {v.resumenFinal ? <Text style={[ui.texto, { marginTop: 6 }]}>{v.resumenFinal}</Text> : null}
         </Tarjeta>
 
+        <EstadoEnvio pendientes={v.pendientes} atencion={v.atencion} />
+
         {editable ? (
-          <Boton titulo="+ Agregar registro" onPress={() => router.push(`/visita/${area}/${id}/hallazgo`)} />
+          <Boton titulo="+ Agregar registro" onPress={() => router.push(`/visita/${area}/${v.param}/hallazgo`)} />
         ) : null}
 
         <TituloSeccion>Registros ({v.hallazgos.length})</TituloSeccion>
         {v.hallazgos.length === 0 ? <Aviso texto="Aún no hay registros en esta visita." /> : null}
-        {v.hallazgos.map((h) => (
-          <Tarjeta key={h.id} style={{ gap: 6 }}>
-            {'loteUnidad' in h ? <CabeceraTecnica h={h} /> : <CabeceraPrevencion h={h} />}
-            {h.comentario ? <Text style={ui.texto}>{h.comentario}</Text> : null}
-            {h.fotos.length ? (
+        {v.hallazgos.map((x) => (
+          <Tarjeta key={x.clave} style={{ gap: 6 }}>
+            {'loteUnidad' in x.h ? <CabeceraTecnica h={x.h} /> : <CabeceraPrevencion h={x.h as HallazgoPrevencion} />}
+            {x.local ? <Text style={styles.pendiente}>Pendiente de enviar</Text> : null}
+            {x.h.comentario ? <Text style={ui.texto}>{x.h.comentario}</Text> : null}
+            {x.h.fotos.length || x.fotosLocales.length ? (
               <View style={styles.fotos}>
-                {h.fotos.map((f) => (
+                {x.h.fotos.map((f) => (
                   <FotoRemota key={f.id} ruta={f.url} />
+                ))}
+                {x.fotosLocales.map((f) => (
+                  <Image key={f.clave} source={{ uri: f.uri }} style={styles.miniatura} />
                 ))}
               </View>
             ) : null}
             {editable ? (
-              <Boton titulo="Quitar" variante="peligro" onPress={() => confirmarQuitar(h.id)} style={{ alignSelf: 'flex-start', minHeight: 36 }} />
+              <View style={styles.fila}>
+                <Boton
+                  titulo="Editar"
+                  variante="secundario"
+                  onPress={() => router.push(`/visita/${area}/${v.param}/hallazgo?editar=${encodeURIComponent(x.clave)}`)}
+                  style={{ minHeight: 36 }}
+                />
+                <Boton titulo="Quitar" variante="peligro" onPress={() => confirmarQuitar(x)} style={{ minHeight: 36 }} />
+              </View>
             ) : null}
           </Tarjeta>
         ))}
@@ -129,7 +168,7 @@ export default function VisitaDetallePantalla() {
             <TituloSeccion>Finalizar</TituloSeccion>
             <Campo etiqueta="Resumen final (opcional)" value={resumen} onChangeText={setResumen} multiline />
             {error ? <Aviso tono="error" texto={error} /> : null}
-            <Boton titulo="Finalizar visita" variante="secundario" onPress={confirmarFinalizar} cargando={finalizar.isPending} />
+            <Boton titulo="Finalizar visita" variante="secundario" onPress={confirmarFinalizar} />
           </>
         ) : null}
       </ScrollView>
@@ -165,6 +204,8 @@ function CabeceraPrevencion({ h }: { h: HallazgoPrevencion }) {
 }
 
 const styles = StyleSheet.create({
+  pendiente: { fontSize: 12, fontWeight: '700', color: colors.warnFg },
+  miniatura: { width: 88, height: 88, borderRadius: 8, backgroundColor: colors.border },
   fila: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   fotos: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
 })

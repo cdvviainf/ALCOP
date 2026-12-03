@@ -14,6 +14,7 @@ import {
 } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
+import { useRed } from '@/lib/offline/red'
 import { colors, radius } from '@/lib/theme'
 import type { Area } from '@/lib/dashboard'
 import { elegirFotos, useFotoRemota, type ArchivoFoto } from '@/lib/fotos'
@@ -270,13 +271,21 @@ export function Insignia({ texto, tono }: { texto: string; tono: 'ok' | 'alerta'
 /** Miniatura de una foto guardada en la API (requiere la cookie de sesión). */
 export function FotoRemota({ ruta, onQuitar }: { ruta: string; onQuitar?: () => void }) {
   const { data: uri, isError } = useFotoRemota(ruta)
+  // Sin red las fotos del servidor no se descargan (Docs/app-movil-offline.md §5.1).
+  const red = useRed()
   return (
     <View>
       {uri ? (
         <Image source={{ uri }} style={styles.miniatura} />
       ) : (
         <View style={[styles.miniatura, { alignItems: 'center', justifyContent: 'center' }]}>
-          {isError ? <Text style={{ fontSize: 11, color: colors.muted }}>Sin imagen</Text> : <ActivityIndicator color={colors.muted} />}
+          {!red ? (
+            <Text style={{ fontSize: 11, color: colors.muted, textAlign: 'center', padding: 4 }}>Foto disponible con conexión</Text>
+          ) : isError ? (
+            <Text style={{ fontSize: 11, color: colors.muted }}>Sin imagen</Text>
+          ) : (
+            <ActivityIndicator color={colors.muted} />
+          )}
         </View>
       )}
       {onQuitar ? (

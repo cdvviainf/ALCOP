@@ -1,14 +1,21 @@
+import { useState } from 'react'
 import { ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { useRouter } from 'expo-router'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 
+import { AvisosOffline, IndicadorSync, hace, useResumenCola } from '@/components/sync'
 import { ChipArea, Tarjeta, TituloSeccion } from '@/components/ui'
-import { api, mensajeDeError } from '@/lib/api'
 import { quitarPush } from '@/lib/push'
 import { authClient } from '@/lib/auth-client'
 import { fechaCorta, relativo, useDashboard, type AgendaItem, type AreaResumen } from '@/lib/dashboard'
 import { useMe } from '@/lib/me'
+import { aplicarFormularioTecnico, ErrorAccion } from '@/lib/offline/acciones'
+import { descargarPaquete, olvidarPaquete, usePaquete } from '@/lib/offline/paquete'
+import { hayRed, useRed } from '@/lib/offline/red'
+import { borrarTodoDelUsuario } from '@/lib/offline/repo'
+import { fijarUsuario, usuarioActual } from '@/lib/offline/sesion'
+import { sincronizar } from '@/lib/offline/sync'
 import { colors, radius } from '@/lib/theme'
 
 // Inicio (Docs/app-movil.md §5.2): resumen de visitas según el perfil + Mi agenda.
@@ -92,49 +99,94 @@ function FilaAgenda({ a, hoy, onAbrir }: { a: AgendaItem; hoy: string; onAbrir?:
 export default function Inicio() {
   const queryClient = useQueryClient()
   const { data: me } = useMe()
-  const { data: d, isLoading, isError, refetch, isRefetching } = useDashboard()
+  const { data: d, isLoading, isError, refetch, isRefetching, dataUpdatedAt } = useDashboard()
+  const { paquete } = usePaquete()
+  const { total: pendientes } = useResumenCola()
+  const red = useRed()
 
   const router = useRouter()
   // Abrir un ítem de la agenda: Prevención abre su registro agendado; Técnica aplica
-  // el formulario en la obra (o retoma el que esté en progreso), igual que la web.
-  const aplicarTecnico = useMutation({
-    mutationFn: (a: AgendaItem) =>
-      api.post('tecnica/registros', { json: { obraId: a.obra.id, formularioId: a.formulario.id } }).json<{ id: number }>(),
-    onSuccess: ({ id }) => router.push(`/registro/TECNICA/${id}`),
-    onError: async (err) => Alert.alert('Error', await mensajeDeError(err, 'No se pudo abrir el formulario.')),
-  })
+  // el formulario en la obra (o retoma el que esté en progreso), con o sin red.
+  const abrirTecnico = async (a: AgendaItem) => {
+    if (!paquete) return Alert.alert('Sin datos', 'Aún no se descargan los datos para trabajar. Conéctate y vuelve a intentarlo.')
+    try {
+      const { param } = await aplicarFormularioTecnico(paquete, a.obra.id, a.formulario.id)
+      router.push(`/registro/TECNICA/${param}`)
+    } catch (err) {
+      Alert.alert('Error', err instanceof ErrorAccion ? err.message : 'No se pudo abrir el formulario.')
+    }
+  }
   const abrir = d?.permisos.registrar.length
     ? (a: AgendaItem) => {
         if (!d.permisos.registrar.includes(a.area)) return
         if (a.area === 'PREVENCION') router.push(`/registro/PREVENCION/${a.id}`)
-        else aplicarTecnico.mutate(a)
+        else void abrirTecnico(a)
       }
     : undefined
 
-  const salir = async () => {
-    await quitarPush()
-    await authClient.signOut()
+  // Deslizar: envía lo pendiente, baja el paquete y refresca el resumen (§5.4).
+  const [refrescando, setRefrescando] = useState(false)
+  const refrescar = async () => {
+    setRefrescando(true)
+    try {
+      await sincronizar({ forzar: true })
+      if (hayRed()) await Promise.allSettled([descargarPaquete(), refetch()])
+    } finally {
+      setRefrescando(false)
+    }
+  }
+
+  const cerrarSesion = async () => {
+    const u = usuarioActual()
+    await quitarPush().catch(() => undefined)
+    await authClient.signOut().catch(() => undefined)
+    if (u) await borrarTodoDelUsuario(u.id)
+    fijarUsuario(null)
+    olvidarPaquete()
     queryClient.clear()
+  }
+
+  // Con cambios sin enviar se bloquea; se puede forzar con doble confirmación (§5.5).
+  const salir = () => {
+    if (!pendientes) return void cerrarSesion()
+    Alert.alert('Cambios sin enviar', `Tienes ${pendientes} ${pendientes === 1 ? 'cambio' : 'cambios'} sin enviar. Sincroniza antes de salir.`, [
+      { text: 'Cancelar', style: 'cancel' },
+      {
+        text: 'Salir igual',
+        style: 'destructive',
+        onPress: () =>
+          Alert.alert('¿Seguro?', 'Se perderán los cambios que no se han enviado.', [
+            { text: 'Cancelar', style: 'cancel' },
+            { text: 'Salir y perderlos', style: 'destructive', onPress: () => void cerrarSesion() },
+          ]),
+      },
+    ])
   }
 
   return (
     <SafeAreaView style={styles.fondo} edges={['top']}>
       <ScrollView
         contentContainerStyle={styles.contenido}
-        refreshControl={<RefreshControl refreshing={isRefetching} onRefresh={() => void refetch()} tintColor={colors.primary} />}
+        refreshControl={<RefreshControl refreshing={refrescando || isRefetching} onRefresh={() => void refrescar()} tintColor={colors.primary} />}
       >
         <View style={styles.encabezado}>
           <View style={{ flex: 1 }}>
             <Text style={styles.hola}>Hola{me ? `, ${me.nombre.split(' ')[0]}` : ''}</Text>
             <Text style={styles.sub}>{d ? `${fechaCorta(d.hoy)} · ${d.obras.total} ${d.obras.total === 1 ? 'obra' : 'obras'}` : ' '}</Text>
           </View>
-          <Pressable onPress={salir} style={({ pressed }) => [styles.salir, pressed && { opacity: 0.6 }]}>
-            <Text style={styles.salirTexto}>Salir</Text>
-          </Pressable>
+          <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+            <IndicadorSync />
+            <Pressable onPress={salir} style={({ pressed }) => [styles.salir, pressed && { opacity: 0.6 }]}>
+              <Text style={styles.salirTexto}>Salir</Text>
+            </Pressable>
+          </View>
         </View>
 
+        <AvisosOffline />
+        {!red && d && dataUpdatedAt ? <Text style={styles.sub}>Resumen guardado {hace(new Date(dataUpdatedAt).toISOString())}.</Text> : null}
+
         {isLoading ? <ActivityIndicator color={colors.primary} style={{ marginTop: 40 }} /> : null}
-        {isError ? (
+        {isError && !d ? (
           <Tarjeta>
             <Text style={styles.sub}>No se pudo cargar el resumen.</Text>
             <Pressable onPress={() => refetch()}>

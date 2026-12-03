@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { Platform } from 'react-native'
+import { isRunningInExpoGo } from 'expo'
 import Constants from 'expo-constants'
 import * as Device from 'expo-device'
 import * as Notifications from 'expo-notifications'
@@ -30,7 +31,7 @@ Notifications.setNotificationHandler({
 })
 
 /** Expo Go (Android, SDK ≥ 53) no recibe push remotas: hace falta un build propio (EAS). */
-const esExpoGo = Constants.executionEnvironment === 'storeClient'
+const esExpoGo = isRunningInExpoGo()
 
 async function obtenerToken(): Promise<string | null> {
   if (!Device.isDevice || esExpoGo) return null
@@ -90,6 +91,8 @@ export function usePush() {
   const queryClient = useQueryClient()
 
   useEffect(() => {
+    // En Expo Go (Android) el módulo de push remoto no existe y sus listeners fallan.
+    if (esExpoGo) return
     void registrarPush()
 
     const abrir = (r: Notifications.NotificationResponse | null) => {

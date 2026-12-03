@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
-import { Alert, KeyboardAvoidingView, Platform, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native'
-import { Stack, useLocalSearchParams } from 'expo-router'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Alert, Image, KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { Stack, useFocusEffect, useLocalSearchParams } from 'expo-router'
 
+import { EstadoEnvio } from '@/components/sync'
 import {
   Aviso,
   BotonesFoto,
@@ -17,21 +17,18 @@ import {
   TituloSeccion,
   ui,
 } from '@/components/ui'
-import { api, mensajeDeError, subirMultipart } from '@/lib/api'
+import { api } from '@/lib/api'
 import { esFecha, fechaCl, hoyIso } from '@/lib/fechas'
-import { adjuntar, elegirFotos } from '@/lib/fotos'
+import { elegirFotos } from '@/lib/fotos'
 import { puede, useMe } from '@/lib/me'
+import { agregarFotoPregunta, cerrarRegistro, ErrorAccion, guardarRespuestas, quitarFotoPregunta } from '@/lib/offline/acciones'
+import { useLocal } from '@/lib/offline/eventos'
+import { hayRed, useRed } from '@/lib/offline/red'
+import { esClaveLocal, guardarRegistroServidor, leerRegistro, type RegistroVista } from '@/lib/offline/repo'
+import { sincronizar } from '@/lib/offline/sync'
+import { semilla, tieneValor, UNIDAD_OTRO, VACIO, type Valor } from '@/lib/respuestas'
 import { AREA, esArea, type FotoVisita, type Pregunta, type RegistroDetalle } from '@/lib/tipos'
 import { colors } from '@/lib/theme'
-
-interface Valor {
-  texto: string
-  numero: string
-  checkbox: string
-  seleccion: string[]
-  unidadId: number | null
-}
-const VACIO: Valor = { texto: '', numero: '', checkbox: '', seleccion: [], unidadId: null }
 
 const CHECK = [
   { valor: 'CUMPLE', nombre: 'Cumple' },
@@ -39,140 +36,155 @@ const CHECK = [
   { valor: 'N_A', nombre: 'N.A.' },
 ] as const
 
-/** Valor del selector de unidad para la opción "Otro" (texto corto). */
-const UNIDAD_OTRO = -1
-
 /** Quita las marcas de revisión del import (**negrita**, *Rev*) para mostrar el texto. */
 function textoPregunta(s: string): string {
   return s.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/\s*\*Rev\*/g, '')
 }
 
-function semilla(reg: RegistroDetalle): Map<number, Valor> {
-  const porId = new Map(reg.respuestas.map((r) => [r.preguntaId, r]))
-  const m = new Map<number, Valor>()
-  for (const p of reg.preguntas) {
-    const r = porId.get(p.id)
-    m.set(p.id, {
-      texto: r?.valorTexto ?? '',
-      numero: r?.valorNumero != null ? String(r.valorNumero) : '',
-      checkbox: r?.valorCheckbox ?? '',
-      seleccion: r?.valorSeleccionMultiple ?? [],
-      // Sin unidad pero con texto = "Otro" (o texto previo a la conversión de "Ubicación").
-      unidadId: r?.valorLoteUnidadId ?? (r?.valorTexto ? UNIDAD_OTRO : null),
-    })
-  }
-  return m
+/** Trae la copia del servidor (si hay red) y la guarda en el teléfono. */
+function useRefrescarRegistro(area: 'TECNICA' | 'PREVENCION', param: string) {
+  const [estado, setEstado] = useState<{ cargando: boolean; error: boolean }>({ cargando: false, error: false })
+  const refrescar = useCallback(async () => {
+    if (esClaveLocal(param) || !hayRed()) return
+    setEstado({ cargando: true, error: false })
+    try {
+      const r = await api.get(`${AREA[area].registros}/${param}`).json<RegistroDetalle>()
+      await guardarRegistroServidor(area, r)
+      setEstado({ cargando: false, error: false })
+    } catch {
+      setEstado({ cargando: false, error: true })
+    }
+  }, [area, param])
+  useEffect(() => {
+    void refrescar()
+  }, [refrescar])
+  return { ...estado, refrescar }
 }
 
-/** Llenado de un formulario (Registro Técnica o Prevención): guardar, fotos y cerrar. */
+/**
+ * Llenado de un formulario (Registro Técnica o Prevención): respuestas, fotos y cierre.
+ * Todo se guarda en el teléfono y se envía solo lo cambiado (Docs/app-movil-offline.md §5.3).
+ */
 export default function RegistroPantalla() {
   const params = useLocalSearchParams<{ area: string; id: string }>()
   const area = esArea(params.area) ? params.area : 'TECNICA'
-  const id = Number(params.id)
+  const param = String(params.id)
   const cfg = AREA[area]
-  const queryClient = useQueryClient()
   const { data: me } = useMe()
+  const red = useRed()
 
-  const { data: reg, isLoading, isError, refetch, isRefetching } = useQuery({
-    queryKey: ['registro', area, id],
-    queryFn: () => api.get(`${cfg.registros}/${id}`).json<RegistroDetalle>(),
-  })
+  const { data: r, cargando } = useLocal(() => leerRegistro(area, param), [area, param])
+  const remoto = useRefrescarRegistro(area, param)
 
+  // Valores en pantalla: copia del servidor + lo editado en el teléfono. Se resiembran
+  // con cada copia nueva solo mientras el usuario no haya tocado nada (no pisa lo tipeado).
   const [valores, setValores] = useState<Map<number, Valor>>(new Map())
-  const sembrado = useRef<number | null>(null)
+  const sembrado = useRef<string | null>(null)
+  const editado = useRef(false)
   useEffect(() => {
-    // Se siembra una sola vez: recargar (p. ej. tras subir una foto) no pisa lo tipeado.
-    if (reg && sembrado.current !== reg.id) {
-      setValores(semilla(reg))
-      sembrado.current = reg.id
+    if (r && (sembrado.current !== r.clave || !editado.current)) {
+      const m = semilla(r.reg)
+      for (const [pid, v] of r.valores) m.set(pid, v)
+      setValores(m)
+      sembrado.current = r.clave
     }
-  }, [reg])
+  }, [r])
+
+  // Preguntas cambiadas aún no guardadas en el teléfono (se guardan con una pequeña espera).
+  const sucias = useRef<Set<number>>(new Set())
+  const valoresRef = useRef(valores)
+  valoresRef.current = valores
+  const rRef = useRef<RegistroVista | null | undefined>(r)
+  rRef.current = r
+  const espera = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const persistir = useCallback(async () => {
+    if (espera.current) clearTimeout(espera.current)
+    espera.current = null
+    const reg = rRef.current
+    if (!reg || !sucias.current.size) return
+    const cambios = new Map<number, Valor>()
+    for (const pid of sucias.current) cambios.set(pid, valoresRef.current.get(pid) ?? VACIO)
+    sucias.current.clear()
+    await guardarRespuestas(reg, cambios)
+  }, [])
+
+  // Al salir de la pantalla se guarda lo que falte.
+  useFocusEffect(
+    useCallback(() => {
+      return () => {
+        void persistir()
+      }
+    }, [persistir])
+  )
 
   const [fechaRevision, setFechaRevision] = useState(hoyIso())
   const [error, setError] = useState<string | null>(null)
 
-  const editable = !!reg && !reg.cerrado && puede(me, [cfg.fnRegistros], 'TOTAL')
+  if (!r && (cargando || remoto.cargando)) return <Cargando />
+  if (!r)
+    return (
+      <View style={ui.contenido}>
+        <Aviso tono="error" texto={red ? 'No se pudo cargar el registro.' : 'Este registro no está disponible sin conexión.'} />
+      </View>
+    )
 
-  const setValor = (pid: number, patch: Partial<Valor>) =>
+  const reg = r.reg
+  const editable = !reg.cerrado && puede(me, [cfg.fnRegistros], 'TOTAL')
+
+  const setValor = (pid: number, patch: Partial<Valor>) => {
+    editado.current = true
     setValores((prev) => {
       const next = new Map(prev)
       next.set(pid, { ...(next.get(pid) ?? VACIO), ...patch })
+      valoresRef.current = next
       return next
     })
-
-  const invalidarListas = () => {
-    void queryClient.invalidateQueries({ queryKey: ['registros'] })
-    void queryClient.invalidateQueries({ queryKey: ['dashboard'] })
+    sucias.current.add(pid)
+    if (espera.current) clearTimeout(espera.current)
+    espera.current = setTimeout(() => void persistir(), 800)
   }
 
-  const payload = () =>
-    (reg?.preguntas ?? []).map((p) => {
-      const v = valores.get(p.id) ?? VACIO
-      const num = v.numero.trim().replace(',', '.')
-      if (p.tipoRespuesta === 'LOTE_UNIDAD') {
-        // Unidad de la obra, u "Otro" con texto corto (formularios-dinamicos.md §11.1).
-        const otro = v.unidadId === UNIDAD_OTRO
-        return {
-          preguntaId: p.id,
-          valorLoteUnidadId: otro ? null : v.unidadId,
-          valorTexto: otro ? v.texto.trim() || null : null,
-        }
-      }
-      return {
-        preguntaId: p.id,
-        valorTexto: v.texto.trim() || null,
-        valorNumero: num && !Number.isNaN(Number(num)) ? Number(num) : null,
-        valorCheckbox: v.checkbox || null,
-        valorSeleccionMultiple: v.seleccion,
-        valorLoteUnidadId: v.unidadId,
-      }
-    })
+  const fotosRemotas = (pid: number) => reg.respuestas.find((x) => x.preguntaId === pid)?.fotos ?? []
+  const fotosLocales = (pid: number) => r.fotosLocales.get(pid) ?? []
+  const respuestaDe = (pid: number) => reg.respuestas.find((x) => x.preguntaId === pid)
 
-  const guardar = useMutation({
-    mutationFn: () => api.put(`${cfg.registros}/${id}/respuestas`, { json: { respuestas: payload() } }).json<RegistroDetalle>(),
-    onSuccess: (data) => {
-      queryClient.setQueryData(['registro', area, id], data)
-      invalidarListas()
-    },
-  })
-
-  const cerrar = useMutation({
-    mutationFn: async () => {
-      // Guarda antes de cerrar para que la validación vea lo que está en pantalla.
-      await guardar.mutateAsync()
-      return api.post(`${cfg.registros}/${id}/cerrar`, { json: { fechaRevision } }).json<RegistroDetalle>()
-    },
-    onSuccess: (data) => {
-      queryClient.setQueryData(['registro', area, id], data)
-      invalidarListas()
-      Alert.alert('Registro cerrado', 'El formulario quedó completado.')
-    },
-    onError: async (err) => setError(await mensajeDeError(err, 'No se pudo cerrar el registro.')),
-  })
-
-  const onGuardar = () => {
+  const onGuardar = async () => {
     setError(null)
-    guardar.mutate(undefined, {
-      onSuccess: () => Alert.alert('Guardado', 'Las respuestas quedaron guardadas como borrador.'),
-      onError: async (err) => setError(await mensajeDeError(err, 'No se pudieron guardar las respuestas.')),
-    })
+    await persistir()
+    Alert.alert(
+      'Guardado',
+      hayRed() ? 'Las respuestas quedaron guardadas como borrador.' : 'Las respuestas quedaron guardadas en el teléfono; se enviarán cuando vuelva la señal.'
+    )
   }
 
-  const onCerrar = () => {
+  const onCerrar = async () => {
     setError(null)
     if (!esFecha(fechaRevision)) return setError('La fecha de revisión debe tener el formato AAAA-MM-DD.')
     if (fechaRevision > hoyIso()) return setError('La fecha de revisión no puede ser futura.')
+    // Mismas validaciones que la API, con las preguntas del paquete (§7).
+    const faltan = reg.preguntas.filter((p) => p.obligatoria && !tieneValor(p, valores.get(p.id)))
+    const sinFoto = reg.preguntas.filter((p) => p.permiteFoto && p.fotoObligatoria && fotosRemotas(p.id).length + fotosLocales(p.id).length === 0)
+    const num = (p: Pregunta) => reg.preguntas.indexOf(p) + 1
+    if (faltan.length) return setError(`Faltan respuestas obligatorias: ${faltan.map(num).join(', ')}.`)
+    if (sinFoto.length) return setError(`Faltan fotos obligatorias en: ${sinFoto.map(num).join(', ')}.`)
+    await persistir()
     Alert.alert('Cerrar registro', 'Después de cerrar no se pueden modificar las respuestas.', [
       { text: 'Cancelar', style: 'cancel' },
-      { text: 'Cerrar registro', onPress: () => cerrar.mutate() },
+      {
+        text: 'Cerrar registro',
+        onPress: () =>
+          void cerrarRegistro(r, fechaRevision)
+            .then(() =>
+              Alert.alert(
+                'Registro cerrado',
+                hayRed() ? 'El formulario quedó completado.' : 'Quedó cerrado en el teléfono; se enviará cuando vuelva la señal.'
+              )
+            )
+            .catch(() => setError('No se pudo cerrar el registro.')),
+      },
     ])
   }
-
-  if (isLoading) return <Cargando />
-  if (isError || !reg) return <Aviso tono="error" texto="No se pudo cargar el registro." />
-
-  const fotosDe = (pid: number) => reg.respuestas.find((r) => r.preguntaId === pid)?.fotos ?? []
-  const respuestaDe = (pid: number) => reg.respuestas.find((r) => r.preguntaId === pid)
 
   return (
     <KeyboardAvoidingView style={ui.pantalla} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -180,7 +192,13 @@ export default function RegistroPantalla() {
       <ScrollView
         contentContainerStyle={ui.contenido}
         keyboardShouldPersistTaps="handled"
-        refreshControl={<RefreshControl refreshing={isRefetching} onRefresh={() => void refetch()} tintColor={colors.primary} />}
+        refreshControl={
+          <RefreshControl
+            refreshing={remoto.cargando}
+            onRefresh={() => void persistir().then(() => sincronizar({ forzar: true })).then(remoto.refrescar)}
+            tintColor={colors.primary}
+          />
+        }
       >
         <Tarjeta style={{ gap: 4 }}>
           <Text style={ui.titulo}>{reg.formulario.nombre}</Text>
@@ -189,7 +207,14 @@ export default function RegistroPantalla() {
           </Text>
         </Tarjeta>
 
-        {reg.cerrado ? (
+        <EstadoEnvio pendientes={r.pendientes} atencion={r.atencion} />
+
+        {reg.cerrado && reg.estado === 'OBJETADO' ? (
+          <Aviso
+            tono="alerta"
+            texto={`Registro objetado: tiene respuestas No cumple. Se corrigen desde la web${reg.fechaRevision ? ` · revisión ${fechaCl(reg.fechaRevision)}` : ''}.`}
+          />
+        ) : reg.cerrado ? (
           <Aviso tono="ok" texto={`Registro completado${reg.fechaRevision ? ` · revisión ${fechaCl(reg.fechaRevision)}` : ''}. Solo lectura.`} />
         ) : !editable ? (
           <Aviso texto="Solo lectura: no tienes permiso para editar registros." />
@@ -205,18 +230,17 @@ export default function RegistroPantalla() {
             v={valores.get(p.id) ?? VACIO}
             unidades={reg.unidades}
             unidadElegida={respuestaDe(p.id)?.valorLoteUnidad ?? null}
-            fotos={fotosDe(p.id)}
+            fotos={fotosRemotas(p.id)}
+            locales={fotosLocales(p.id)}
             editable={editable}
-            apiBase={cfg.registros}
-            registroId={id}
+            registro={r}
             onCambio={(patch) => setValor(p.id, patch)}
-            onFotos={() => void refetch()}
           />
         ))}
 
         {editable && reg.preguntas.length ? (
           <>
-            <Boton titulo="Guardar borrador" variante="secundario" onPress={onGuardar} cargando={guardar.isPending && !cerrar.isPending} />
+            <Boton titulo="Guardar borrador" variante="secundario" onPress={() => void onGuardar()} />
             <TituloSeccion>Cerrar registro</TituloSeccion>
             <Campo
               etiqueta="Fecha de revisión (AAAA-MM-DD)"
@@ -226,7 +250,7 @@ export default function RegistroPantalla() {
               keyboardType="numbers-and-punctuation"
             />
             {error ? <Aviso tono="error" texto={error} /> : null}
-            <Boton titulo="Cerrar registro" onPress={onCerrar} cargando={cerrar.isPending} />
+            <Boton titulo="Cerrar registro" onPress={() => void onCerrar()} />
           </>
         ) : error ? (
           <Aviso tono="error" texto={error} />
@@ -243,11 +267,10 @@ function PreguntaCard({
   unidades,
   unidadElegida,
   fotos,
+  locales,
   editable,
-  apiBase,
-  registroId,
+  registro,
   onCambio,
-  onFotos,
 }: {
   n: number
   p: Pregunta
@@ -255,35 +278,35 @@ function PreguntaCard({
   unidades: { id: number; descripcion: string }[]
   unidadElegida: { id: number; descripcion: string } | null
   fotos: FotoVisita[]
+  locales: { clave: string; uri: string }[]
   editable: boolean
-  apiBase: string
-  registroId: number
+  registro: RegistroVista
   onCambio: (patch: Partial<Valor>) => void
-  onFotos: () => void
 }) {
-  const subir = useMutation({
-    mutationFn: async (origen: 'camara' | 'galeria') => {
+  const [subiendo, setSubiendo] = useState(false)
+  const agregar = async (origen: 'camara' | 'galeria') => {
+    setSubiendo(true)
+    try {
       const elegidas = await elegirFotos(origen)
-      for (const f of elegidas) {
-        const fd = new FormData()
-        adjuntar(fd, 'imagen', f)
-        await subirMultipart(`${apiBase}/${registroId}/preguntas/${p.id}/fotos`, fd)
-      }
-      return elegidas.length
-    },
-    onSuccess: (n) => {
-      if (n) onFotos()
-    },
-    onError: async (err) => {
-      onFotos()
-      Alert.alert('Foto', await mensajeDeError(err, 'No se pudo subir la foto.'))
-    },
-  })
-  const quitarFoto = useMutation({
-    mutationFn: (fotoId: number) => api.delete(`${apiBase}/fotos/${fotoId}`),
-    onSuccess: onFotos,
-    onError: async (err) => Alert.alert('Foto', await mensajeDeError(err, 'No se pudo quitar la foto.')),
-  })
+      for (const f of elegidas) await agregarFotoPregunta(registro, p.id, f.uri)
+    } catch {
+      Alert.alert('Foto', 'No se pudo guardar la foto en el teléfono.')
+    } finally {
+      setSubiendo(false)
+    }
+  }
+  const quitar = (foto: { local: true; clave: string } | { local: false; id: number }) =>
+    Alert.alert('Quitar foto', '¿Quitar esta foto?', [
+      { text: 'Cancelar', style: 'cancel' },
+      {
+        text: 'Quitar',
+        style: 'destructive',
+        onPress: () =>
+          void quitarFotoPregunta(registro, foto).catch((err) =>
+            Alert.alert('Foto', err instanceof ErrorAccion ? err.message : 'No se pudo quitar la foto.')
+          ),
+      },
+    ])
 
   // Unidades de la obra + la ya elegida si dejó de estar vigente.
   const opcionesUnidad =
@@ -354,28 +377,26 @@ function PreguntaCard({
       {p.permiteFoto ? (
         <View style={{ gap: 8 }}>
           <Etiqueta obligatoria={p.fotoObligatoria}>Fotos</Etiqueta>
-          {fotos.length ? (
+          {fotos.length || locales.length ? (
             <View style={styles.fotos}>
               {fotos.map((f) => (
-                <FotoRemota
-                  key={f.id}
-                  ruta={f.url}
-                  onQuitar={
-                    editable
-                      ? () =>
-                          Alert.alert('Quitar foto', '¿Quitar esta foto?', [
-                            { text: 'Cancelar', style: 'cancel' },
-                            { text: 'Quitar', style: 'destructive', onPress: () => quitarFoto.mutate(f.id) },
-                          ])
-                      : undefined
-                  }
-                />
+                <FotoRemota key={f.id} ruta={f.url} onQuitar={editable ? () => quitar({ local: false, id: f.id }) : undefined} />
+              ))}
+              {locales.map((f) => (
+                <View key={f.clave}>
+                  <Image source={{ uri: f.uri }} style={styles.miniatura} />
+                  {editable ? (
+                    <Pressable onPress={() => quitar({ local: true, clave: f.clave })} style={styles.quitarFoto} hitSlop={8}>
+                      <Text style={styles.quitarFotoTexto}>✕</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
               ))}
             </View>
           ) : !editable ? (
             <Text style={ui.sub}>Sin fotos.</Text>
           ) : null}
-          {editable ? <BotonesFoto onElegir={(o) => subir.mutate(o)} cargando={subir.isPending} /> : null}
+          {editable ? <BotonesFoto onElegir={(o) => void agregar(o)} cargando={subiendo} /> : null}
         </View>
       ) : null}
     </Tarjeta>
@@ -386,4 +407,17 @@ const styles = StyleSheet.create({
   pregunta: { fontSize: 15, fontWeight: '600', color: colors.ink },
   multi: { gap: 6 },
   fotos: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  miniatura: { width: 88, height: 88, borderRadius: 8, backgroundColor: colors.border },
+  quitarFoto: {
+    position: 'absolute',
+    top: -6,
+    right: -6,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: colors.ink,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  quitarFotoTexto: { color: '#fff', fontSize: 12, fontWeight: '700' },
 })

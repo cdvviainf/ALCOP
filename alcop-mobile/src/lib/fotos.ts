@@ -4,6 +4,7 @@ import * as ImagePicker from 'expo-image-picker'
 import { SaveFormat, manipulateAsync } from 'expo-image-manipulator'
 
 import { api } from './api'
+import { bytesPendientes, LIMITE_FOTOS_BYTES } from './offline/archivos'
 
 /** Archivo listo para subir en un FormData de React Native. */
 export interface ArchivoFoto {
@@ -26,7 +27,27 @@ async function preparar(asset: ImagePicker.ImagePickerAsset): Promise<ArchivoFot
 }
 
 /** Abre la cámara o la galería y devuelve las fotos elegidas (vacío si se cancela). */
+/**
+ * Con más de 500 MB de fotos por enviar se avisa antes de seguir tomando fotos
+ * (Docs/app-movil-offline.md §7 — QA-OFF-APP-004). Se puede continuar igual.
+ */
+function confirmarEspacio(): Promise<boolean> {
+  if (bytesPendientes() <= LIMITE_FOTOS_BYTES) return Promise.resolve(true)
+  return new Promise((resolve) =>
+    Alert.alert(
+      'Muchas fotos por enviar',
+      'Tienes más de 500 MB de fotos sin enviar. Sincroniza con conexión antes de seguir tomando fotos.',
+      [
+        { text: 'Cancelar', style: 'cancel', onPress: () => resolve(false) },
+        { text: 'Continuar igual', onPress: () => resolve(true) },
+      ],
+      { cancelable: true, onDismiss: () => resolve(false) }
+    )
+  )
+}
+
 export async function elegirFotos(origen: 'camara' | 'galeria', multiples = true): Promise<ArchivoFoto[]> {
+  if (!(await confirmarEspacio())) return []
   if (origen === 'camara') {
     const perm = await ImagePicker.requestCameraPermissionsAsync()
     if (!perm.granted) {

@@ -109,7 +109,7 @@ export interface RegistroLista {
   fecha: string
   obra: ObraMini
   formulario: { id: number; codigo: string; nombre: string }
-  /** Prevención: POR_APLICAR | VIGENTE | ATRASADO | COMPLETADO. Técnica: EN_PROGRESO | COMPLETADO. */
+  /** Prevención: POR_APLICAR | VIGENTE | ATRASADO | COMPLETADO. Técnica: EN_PROGRESO | COMPLETADO | OBJETADO. */
   estado: string
   enProgreso?: boolean
   responsable?: string
@@ -138,4 +138,29 @@ export const AREA = {
 
 export function esArea(v: unknown): v is AreaCodigo {
   return v === 'TECNICA' || v === 'PREVENCION'
+}
+
+// ─── Paquete offline (GET /api/movil/paquete — Docs/app-movil-offline.md §5.1) ─
+export interface ObraPaquete extends ObraMini {
+  estado: string
+  unidades: { id: number; descripcion: string }[]
+}
+
+export interface Paquete {
+  version: number
+  generadoEn: string
+  ventana: { desde: string; hasta: string }
+  me: import('./me').Me
+  obras: ObraPaquete[]
+  catalogos: {
+    areas: Opcion[]
+    categoriasPrevencion: (Opcion & { subcategorias: Opcion[] })[]
+    nivelesRiesgo: Opcion[]
+    tiposHallazgo: Opcion[]
+  }
+  formulariosTecnicos: { id: number; codigo: string; nombre: string; preguntas: Pregunta[] }[]
+  registrosPrevencion: RegistroDetalle[]
+  registrosTecnicos: RegistroDetalle[]
+  visitas: { TECNICA: VisitaDetalle<HallazgoTecnico>[]; PREVENCION: VisitaDetalle<HallazgoPrevencion>[] }
+  recortado: boolean
 }
