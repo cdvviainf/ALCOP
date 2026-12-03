@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { SearchSelect } from '@/components/ui/search-select'
 
 interface Me {
   esAdmin: boolean
@@ -163,50 +164,31 @@ export default function RegistroTecnicoPage() {
           <div className="grid grid-cols-1 gap-3 sm:flex sm:flex-wrap sm:items-end">
             <div className="space-y-1">
               <Label className="text-[11px] font-semibold tracking-wide text-label">OBRA</Label>
-              <Select
+              <SearchSelect
+                aria-label="Obra"
+                className="w-full sm:w-80"
+                placeholder="Busca una obra…"
                 value={obraId !== null ? String(obraId) : null}
                 onValueChange={(v) => {
-                  if (typeof v === 'string') {
-                    setObraId(Number(v))
-                    setPage(1)
-                  }
+                  setObraId(Number(v))
+                  setPage(1)
                 }}
-                items={Object.fromEntries(obras.map((o) => [String(o.id), `${o.nombre} · ${o.codigo}`]))}
-              >
-                <SelectTrigger className="h-10 w-full sm:w-72">
-                  <SelectValue placeholder="Selecciona una obra…" />
-                </SelectTrigger>
-                <SelectContent>
-                  {obras.map((o) => (
-                    <SelectItem key={o.id} value={String(o.id)}>
-                      {o.nombre} · {o.codigo}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                options={obras.map((o) => ({ value: String(o.id), label: `${o.nombre} · ${o.codigo}` }))}
+              />
             </div>
             {puedeEditar ? (
               <>
-                <div className="space-y-1">
+                <div className="space-y-1 sm:min-w-[28rem] sm:flex-1">
                   <Label className="text-[11px] font-semibold tracking-wide text-label">FORMULARIO</Label>
-                  <Select
+                  <SearchSelect
+                    aria-label="Formulario"
+                    className="w-full"
+                    popupClassName="sm:w-[max(var(--anchor-width),40rem)]"
+                    placeholder="Busca por código o nombre…"
                     value={formularioId !== null ? String(formularioId) : null}
-                    onValueChange={(v) => {
-                      if (typeof v === 'string') setFormularioId(Number(v))
-                    }}
-                    items={Object.fromEntries(formularios.map((f) => [String(f.id), `${f.codigo} · ${f.nombre}`]))}
-                  >
-                    <SelectTrigger className="h-10 w-full sm:w-96">
-                      <SelectValue placeholder="Selecciona un formulario…" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {formularios.map((f) => (
-                        <SelectItem key={f.id} value={String(f.id)}>
-                          {f.codigo} · {f.nombre}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                    onValueChange={(v) => setFormularioId(Number(v))}
+                    options={formularios.map((f) => ({ value: String(f.id), label: `${f.codigo} · ${f.nombre}` }))}
+                  />
                 </div>
                 <Button
                   className="h-10 w-full sm:w-auto"
