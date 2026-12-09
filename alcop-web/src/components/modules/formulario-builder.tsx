@@ -242,6 +242,7 @@ export function FormularioBuilder({
     },
     onSuccess: () => {
       toast.success(modo === 'editar' ? 'Formulario actualizado.' : 'Formulario creado.')
+      void queryClient.invalidateQueries()
       router.push('/formularios')
       router.refresh()
     },

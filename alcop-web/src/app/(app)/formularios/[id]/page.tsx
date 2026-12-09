@@ -89,7 +89,9 @@ export default function EditarFormularioPage({ params }: { params: Promise<{ id:
     mutationFn: () => api.post(`nucleo/formularios/${id}/versiones`).json<{ id: number; version: number }>(),
     onSuccess: (v) => {
       toast.success(`Versión ${v.version} creada. Ahora puedes agregar, quitar y modificar preguntas.`)
-      void queryClient.invalidateQueries({ queryKey: ['formularios'] })
+      // Cambió qué versión está vigente: todo lo que lista o muestra formularios
+      // (pickers, agenda, detalle de la versión anterior) se vuelve a pedir.
+      void queryClient.invalidateQueries()
       router.push(`/formularios/${v.id}`)
     },
     onError: (err: Error) => toast.error(err.message || 'No se pudo crear la versión.'),
@@ -105,6 +107,10 @@ export default function EditarFormularioPage({ params }: { params: Promise<{ id:
     queryKey: ['formulario', id],
     queryFn: () => api.get(`nucleo/formularios/${id}`).json<FormularioDetalle>(),
     retry: false,
+    // Sin caché: el editor toma sus valores al montarse, así que nunca debe partir de
+    // una copia vieja (versión o preguntas ya cambiadas).
+    staleTime: 0,
+    gcTime: 0,
   })
 
   // Editar y crear versiones exige TOTAL en Formularios del área (QA-VF-004).

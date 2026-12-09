@@ -1,10 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Alert, ScrollView, View } from 'react-native'
 import { useLocalSearchParams, useRouter } from 'expo-router'
 
 import { Aviso, Boton, Cargando, Selector, ui } from '@/components/ui'
 import { aplicarFormularioTecnico, ErrorAccion } from '@/lib/offline/acciones'
-import { usePaquete } from '@/lib/offline/paquete'
+import { descargarPaquete, usePaquete } from '@/lib/offline/paquete'
+import { hayRed } from '@/lib/offline/red'
 
 /**
  * Aplicar un formulario técnico a una obra (si ya hay uno en progreso, se retoma). Se
@@ -14,6 +15,10 @@ export default function AplicarFormulario() {
   const params = useLocalSearchParams<{ obraId?: string }>()
   const router = useRouter()
   const { paquete, cargando } = usePaquete()
+  // Con red, se pide el paquete al entrar para listar la versión vigente de cada formulario.
+  useEffect(() => {
+    if (hayRed()) void descargarPaquete().catch(() => undefined)
+  }, [])
 
   const [obraId, setObraId] = useState<number | null>(params.obraId ? Number(params.obraId) : null)
   const [formularioId, setFormularioId] = useState<number | null>(null)

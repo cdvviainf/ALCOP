@@ -514,6 +514,9 @@ function DiaAreaForm({
     queryKey: ['programacion-formularios-opciones', area],
     queryFn: () => api.get(`${ruta}/formularios-opciones`).json<{ data: FormularioOpcion[] }>(),
     enabled: editable,
+    // Siempre la versión vigente de cada formulario.
+    staleTime: 0,
+    refetchOnWindowFocus: true,
   })
   const yaAgendados = new Set((dia?.formularios ?? []).map((f) => f.formulario.id))
   const opciones = (opcResp?.data ?? []).filter((o) => !yaAgendados.has(o.id))

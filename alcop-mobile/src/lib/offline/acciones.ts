@@ -2,6 +2,7 @@ import { horaActual, hoyIso } from '../fechas'
 import type { Valor } from '../respuestas'
 import type { AreaCodigo, ObraMini, Paquete, RegistroDetalle } from '../tipos'
 import { guardarFotoPendiente } from './archivos'
+import { descargarPaquete, paqueteGuardado } from './paquete'
 import { encolar, encolarGuardarRespuestas, encolarUnica, enviandoEntidad, grupoRegistro, grupoVisita, quitarOpsDeEntidad } from './cola'
 import { hayRed } from './red'
 import {
@@ -103,15 +104,30 @@ export async function finalizarVisita(v: VisitaVista, resumenFinal: string | nul
  * formulario, se retoma; si no, se crea local y se encola (la API retoma el borrador
  * del servidor si existe). Devuelve lo que va en la URL y si se retomó.
  */
+/** Al aplicar con red, el paquete se vuelve a pedir si tiene más de 1 minuto. */
+const PAQUETE_AL_APLICAR_MS = 60_000
+
 export async function aplicarFormularioTecnico(
   paquete: Paquete,
   obraId: number,
   formularioId: number
 ): Promise<{ param: string; retomado: boolean }> {
-  const abierto = await registroTecnicoAbierto(obraId, formularioId)
+  // Con red se usa el paquete al día: si se publicó una versión nueva del formulario,
+  // se aplica esa y no la que quedó guardada en el teléfono.
+  const elegido = paquete.formulariosTecnicos.find((f) => f.id === formularioId)
+  if (hayRed()) {
+    const g = await paqueteGuardado()
+    if (!g || Date.now() - new Date(g.descargadoEn).getTime() > PAQUETE_AL_APLICAR_MS || !elegido) {
+      await descargarPaquete().catch(() => undefined)
+    }
+    paquete = (await paqueteGuardado())?.paquete ?? paquete
+  }
+  const form =
+    paquete.formulariosTecnicos.find((f) => f.id === formularioId) ??
+    (elegido ? paquete.formulariosTecnicos.find((f) => f.codigo === elegido.codigo) : undefined)
+  const abierto = await registroTecnicoAbierto(obraId, formularioId, form?.codigo ?? elegido?.codigo)
   if (abierto) return { param: abierto.param, retomado: true }
   const obra = paquete.obras.find((o) => o.id === obraId)
-  const form = paquete.formulariosTecnicos.find((f) => f.id === formularioId)
   if (!obra || !form) throw new ErrorAccion('La obra o el formulario no están disponibles sin conexión. Actualiza los datos con conexión.')
   const base: RegistroDetalle = {
     id: 0,
@@ -126,7 +142,7 @@ export async function aplicarFormularioTecnico(
     unidades: obra.unidades,
   }
   const { clave, clienteId, capturadoEn } = await crearRegistroTecnicoLocal(base)
-  await encolar('APLICAR_FORMULARIO', grupoRegistro(clave), clave, { obraId, formularioId, clienteId, capturadoEn, origen: origen() })
+  await encolar('APLICAR_FORMULARIO', grupoRegistro(clave), clave, { obraId, formularioId: form.id, clienteId, capturadoEn, origen: origen() })
   return { param: clave, retomado: false }
 }
 

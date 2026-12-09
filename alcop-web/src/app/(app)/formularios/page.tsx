@@ -118,7 +118,7 @@ export default function FormulariosPage() {
     onSuccess: () => {
       toast.success('Formulario eliminado.')
       setEliminando(null)
-      queryClient.invalidateQueries({ queryKey: ['formularios'] })
+      queryClient.invalidateQueries()
     },
     onError: (err: Error) => toast.error(err.message || 'No se pudo eliminar.'),
   })

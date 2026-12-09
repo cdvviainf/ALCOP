@@ -69,9 +69,12 @@ export default function RegistroTecnicoPage() {
   })
   const obras = obrasResp?.data ?? []
 
-  const { data: formsResp } = useQuery({
+  // Siempre al día (versión vigente): se pide al entrar y al volver a la pestaña.
+  const { data: formsResp, refetch: refetchForms } = useQuery({
     queryKey: ['registros-tecnica-formularios'],
     queryFn: () => api.get('tecnica/registros/formularios-opciones').json<{ data: Opcion[] }>(),
+    staleTime: 0,
+    refetchOnWindowFocus: true,
   })
   const formularios = formsResp?.data ?? []
 
@@ -102,7 +105,12 @@ export default function RegistroTecnicoPage() {
       if (reanudado) toast.info('Este formulario ya estaba en progreso en la obra; se retoma ese registro.')
       irA(id)
     },
-    onError: (err: Error) => toast.error(err.message || 'No se pudo aplicar el formulario.'),
+    onError: (err: Error) => {
+      toast.error(err.message || 'No se pudo aplicar el formulario.')
+      // Si se publicó una versión nueva, la lista se recarga para elegir la vigente.
+      setFormularioId(null)
+      void refetchForms()
+    },
   })
 
 

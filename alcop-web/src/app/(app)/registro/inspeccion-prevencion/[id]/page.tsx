@@ -1,6 +1,6 @@
 'use client'
 
-import { use, useState } from 'react'
+import { use, useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { FileText, Loader2, Pencil, Plus, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
@@ -105,6 +105,8 @@ export default function VisitaPrevencionDetallePage({ params }: { params: Promis
   const niveles = nivelesResp?.data ?? []
 
   const [finalizarOpen, setFinalizarOpen] = useState(false)
+  // Registro escrito en "Agregar" y aún no agregado (o subiéndose): finalizar ahora lo perdería.
+  const [borrador, setBorrador] = useState<EstadoBorrador>('vacio')
   const [editarOpen, setEditarOpen] = useState(false)
   const [editandoHallazgo, setEditandoHallazgo] = useState<Hallazgo | null>(null)
 
@@ -182,7 +184,7 @@ export default function VisitaPrevencionDetallePage({ params }: { params: Promis
                   <Button variant="outline" className="h-10" onClick={() => setEditarOpen(true)}>
                     Editar datos
                   </Button>
-                  <Button className="h-10" onClick={() => setFinalizarOpen(true)} disabled={visita.hallazgos.length === 0}>
+                  <Button className="h-10" onClick={() => setFinalizarOpen(true)} disabled={visita.hallazgos.length === 0 || borrador === 'enviando'}>
                     Finalizar
                   </Button>
                 </>
@@ -193,7 +195,7 @@ export default function VisitaPrevencionDetallePage({ params }: { params: Promis
 
         {/* Agregar hallazgo */}
         {editable && areaPrevencion ? (
-          <AgregarHallazgo visitaId={visitaId} areaPrevencionId={areaPrevencion.id} niveles={niveles} onAdded={invalidar} />
+          <AgregarHallazgo visitaId={visitaId} areaPrevencionId={areaPrevencion.id} niveles={niveles} onAdded={invalidar} onBorrador={setBorrador} />
         ) : null}
 
         {/* Hallazgos agrupados por categoría */}
@@ -262,7 +264,7 @@ export default function VisitaPrevencionDetallePage({ params }: { params: Promis
 
       <Dialog open={finalizarOpen} onOpenChange={setFinalizarOpen}>
         {finalizarOpen ? (
-          <FinalizarDialog visitaId={visitaId} onDone={() => { setFinalizarOpen(false); invalidar() }} onCancel={() => setFinalizarOpen(false)} />
+          <FinalizarDialog visitaId={visitaId} borrador={borrador} onDone={() => { setFinalizarOpen(false); invalidar() }} onCancel={() => setFinalizarOpen(false)} />
         ) : null}
       </Dialog>
 
@@ -310,11 +312,13 @@ function AgregarHallazgo({
   areaPrevencionId,
   niveles,
   onAdded,
+  onBorrador,
 }: {
   visitaId: number
   areaPrevencionId: number
   niveles: Opcion[]
   onAdded: () => void
+  onBorrador: (e: EstadoBorrador) => void
 }) {
   const [categoriaId, setCategoriaId] = useState<string | undefined>(undefined)
   const [subcategoriaId, setSubcategoriaId] = useState<string | undefined>(undefined)
@@ -384,6 +388,15 @@ function AgregarHallazgo({
     },
     onError: (err: Error) => toast.error(archivos.length ? mensajeErrorFoto(err, 'No se pudo agregar.') : err.message || 'No se pudo agregar.'),
   })
+
+  // Avisa a la página si hay un registro escrito sin agregar o subiéndose, para que
+  // no se pueda finalizar la visita y perderlo.
+  const hayDatos = Boolean(categoriaId || subcategoriaId || nivelId) || plazoValor.trim().length > 0 || comentario.trim().length > 0 || archivos.length > 0
+  const estadoBorrador: EstadoBorrador = crear.isPending ? 'enviando' : hayDatos ? 'sin_agregar' : 'vacio'
+  useEffect(() => {
+    onBorrador(estadoBorrador)
+  }, [estadoBorrador, onBorrador])
+  useEffect(() => () => onBorrador('vacio'), [onBorrador])
 
   const agregarArchivos = (files: FileList | null) => {
     if (!files) return
@@ -665,7 +678,19 @@ function FotoThumb({ foto, editable, onDeleted }: { foto: Foto; editable: boolea
   )
 }
 
-function FinalizarDialog({ visitaId, onDone, onCancel }: { visitaId: number; onDone: () => void; onCancel: () => void }) {
+type EstadoBorrador = 'vacio' | 'sin_agregar' | 'enviando'
+
+function FinalizarDialog({
+  visitaId,
+  borrador,
+  onDone,
+  onCancel,
+}: {
+  visitaId: number
+  borrador: EstadoBorrador
+  onDone: () => void
+  onCancel: () => void
+}) {
   const [resumen, setResumen] = useState('')
   const finalizar = useMutation({
     mutationFn: () => api.post(`prevencion/visitas/${visitaId}/finalizar`, { json: { resumenFinal: resumen.trim() || null } }).json(),
@@ -692,11 +717,18 @@ function FinalizarDialog({ visitaId, onDone, onCancel }: { visitaId: number; onD
         />
         <p className="text-xs text-muted-foreground">Al finalizar, la visita queda en solo lectura.</p>
       </div>
+      {borrador !== 'vacio' ? (
+        <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
+          {borrador === 'enviando'
+            ? 'Se está agregando un registro. Espera a que termine antes de finalizar.'
+            : 'Tienes un registro escrito en “Agregar registro” que aún no se agrega. Presiona “Agregar” (o bórralo) antes de finalizar; si no, se pierde.'}
+        </p>
+      ) : null}
       <DialogFooter>
         <Button variant="outline" onClick={onCancel}>
           Cancelar
         </Button>
-        <Button disabled={finalizar.isPending} onClick={() => finalizar.mutate()}>
+        <Button disabled={finalizar.isPending || borrador !== 'vacio'} onClick={() => finalizar.mutate()}>
           {finalizar.isPending ? <Loader2 className="animate-spin" /> : null}
           Finalizar
         </Button>

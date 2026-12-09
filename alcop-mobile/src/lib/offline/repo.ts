@@ -464,9 +464,11 @@ export async function registrosLocales(area: AreaCodigo): Promise<RegistroVista[
 }
 
 /** Registro técnico abierto de una obra + formulario (local o del servidor), si existe. */
-export async function registroTecnicoAbierto(obraId: number, formularioId: number): Promise<RegistroVista | null> {
+/** Registro técnico abierto de la obra para ese formulario (cualquier versión: mismo código). */
+export async function registroTecnicoAbierto(obraId: number, formularioId: number, codigo?: string): Promise<RegistroVista | null> {
   for (const r of await registrosLocales('TECNICA')) {
-    if (r.reg.obra.id === obraId && r.reg.formulario.id === formularioId && !r.reg.cerrado) return r
+    const mismo = r.reg.formulario.id === formularioId || (codigo !== undefined && r.reg.formulario.codigo === codigo)
+    if (r.reg.obra.id === obraId && mismo && !r.reg.cerrado) return r
   }
   return null
 }
