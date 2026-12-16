@@ -14,6 +14,7 @@ import {
   hallazgoIdParamSchema,
   hallazgoParamSchema,
   listarVisitasQuerySchema,
+  solucionarHallazgoSchema,
   visitaIdParamSchema,
 } from './visitas.schema.js'
 import { visitasService } from './visitas.service.js'
@@ -173,6 +174,24 @@ export const visitasController = {
     if (campos.calidad) calidad = calidadImagenSchema.parse(campos.calidad)
     const r = await visitasService.agregarFoto(hallazgoId, archivo, calidad, camposOfflineDeMultipart(campos), actor)
     return reply.status(r.nuevo ? 201 : 200).send(r.data)
+  },
+
+  /** Solución de un hallazgo (multipart: observacion + imagen opcional) — prevencion.md §11. */
+  async solucionarHallazgo(request: FastifyRequest, reply: FastifyReply) {
+    const actor = alcanceDe(request)
+    const { id, hallazgoId } = hallazgoParamSchema.parse(request.params)
+    const { campos, archivo } = await parseMultipart(request)
+    const data = solucionarHallazgoSchema.parse(campos)
+    const calidad: CalidadImagen | null = campos.calidad ? calidadImagenSchema.parse(campos.calidad) : null
+    return reply.send(await visitasService.solucionarHallazgo(id, hallazgoId, data, archivo, calidad, actor))
+  },
+
+  async descargarFotoSolucion(request: FastifyRequest, reply: FastifyReply) {
+    const { fotoId } = fotoIdParamSchema.parse(request.params)
+    const { datos, mimetype } = await visitasService.descargarFotoSolucion(fotoId, alcanceDe(request))
+    reply.header('Content-Type', mimetype)
+    reply.header('Cache-Control', 'private, max-age=86400')
+    return reply.send(datos)
   },
 
   async descargarFoto(request: FastifyRequest, reply: FastifyReply) {

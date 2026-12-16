@@ -8,7 +8,7 @@ const horasCoherentes = (d: { horaInicio?: string | null; horaTermino?: string |
   !d.horaInicio || !d.horaTermino || d.horaTermino >= d.horaInicio
 const MSG_HORAS = { message: 'La hora de término no puede ser anterior al inicio.', path: ['horaTermino'] }
 
-export const estadoVisitaSchema = z.enum(['EN_CURSO', 'FINALIZADA'])
+export const estadoVisitaSchema = z.enum(['EN_CURSO', 'NO_CONFORME', 'FINALIZADA'])
 export const calidadImagenSchema = z.enum(['ORIGINAL', 'OPTIMIZADA', 'MEDIA', 'BAJA'])
 export const plazoUnidadSchema = z.enum(['DIAS', 'HORAS'])
 
@@ -85,6 +85,12 @@ export const actualizarHallazgoSchema = z
   })
   .refine((data) => Object.keys(data).length > 0, { message: 'Debe enviar al menos un campo a actualizar' })
 
+/** Solución de un hallazgo (multipart: observacion + imagen opcional) — prevencion.md §11. */
+export const solucionarHallazgoSchema = z.object({
+  observacion: z.string().trim().min(1, 'La observación es obligatoria.').max(2000, 'Máximo 2000 caracteres.'),
+})
+
+export type SolucionarHallazgoInput = z.infer<typeof solucionarHallazgoSchema>
 export type CrearVisitaInput = z.infer<typeof crearVisitaSchema>
 export type ActualizarVisitaInput = z.infer<typeof actualizarVisitaSchema>
 export type FinalizarVisitaInput = z.infer<typeof finalizarVisitaSchema>

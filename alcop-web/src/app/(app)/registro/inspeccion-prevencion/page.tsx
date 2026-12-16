@@ -37,6 +37,19 @@ interface Inspector {
   nombre: string
 }
 const TODOS = '__ALL__'
+type EstadoVisita = 'EN_CURSO' | 'NO_CONFORME' | 'FINALIZADA'
+const ESTADO_BADGE: Record<EstadoVisita, string> = {
+  EN_CURSO: 'bg-warn-bg text-warn-fg',
+  NO_CONFORME: 'bg-destructive/10 text-destructive',
+  FINALIZADA: 'bg-ok-bg text-ok-fg',
+}
+const ESTADO_LABEL: Record<EstadoVisita, string> = { EN_CURSO: 'EN CURSO', NO_CONFORME: 'NO CONFORME', FINALIZADA: 'FINALIZADA' }
+const ESTADO_FILTRO: Record<string, string> = {
+  [TODOS]: 'Todos los estados',
+  EN_CURSO: 'En curso',
+  NO_CONFORME: 'No conforme',
+  FINALIZADA: 'Finalizada',
+}
 const ORDENES: Array<{ value: string; label: string }> = [
   { value: 'fecha', label: 'Fecha' },
   { value: 'obra', label: 'Obra' },
@@ -59,8 +72,10 @@ interface Visita {
   fecha: string
   horaInicio: string | null
   horaTermino: string | null
-  estado: 'EN_CURSO' | 'FINALIZADA'
+  estado: EstadoVisita
   hallazgos: number
+  /** Hallazgos sin solución (prevencion.md §11). */
+  pendientes: number
 }
 interface Paginated<T> {
   data: T[]
@@ -83,6 +98,7 @@ export default function VisitasPrevencionPage() {
   const [nuevaOpen, setNuevaOpen] = useState(false)
   const [obraFiltro, setObraFiltro] = useState(TODOS)
   const [inspectorFiltro, setInspectorFiltro] = useState(TODOS)
+  const [estadoFiltro, setEstadoFiltro] = useState(TODOS)
   const [orden, setOrden] = useState('fecha')
   const [dir, setDir] = useState<'asc' | 'desc'>('desc')
   const [eliminando, setEliminando] = useState<Visita | null>(null)
@@ -107,7 +123,7 @@ export default function VisitasPrevencionPage() {
   const inspectores = inspResp?.data ?? []
 
   const { data, isLoading, isError } = useQuery({
-    queryKey: ['visitas-prevencion', { q: qDeb, page, obraFiltro, inspectorFiltro, orden, dir }],
+    queryKey: ['visitas-prevencion', { q: qDeb, page, obraFiltro, inspectorFiltro, estadoFiltro, orden, dir }],
     queryFn: () =>
       api
         .get('prevencion/visitas', {
@@ -119,6 +135,7 @@ export default function VisitasPrevencionPage() {
             ...(qDeb ? { q: qDeb } : {}),
             ...(obraFiltro !== TODOS ? { obraId: obraFiltro } : {}),
             ...(inspectorFiltro !== TODOS ? { usuarioId: inspectorFiltro } : {}),
+            ...(estadoFiltro !== TODOS ? { estado: estadoFiltro } : {}),
           },
         })
         .json<Paginated<Visita>>(),
@@ -144,10 +161,12 @@ export default function VisitasPrevencionPage() {
     <span
       className={cn(
         'inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-semibold tracking-wide',
-        row.estado === 'FINALIZADA' ? 'bg-ok-bg text-ok-fg' : 'bg-warn-bg text-warn-fg'
+        ESTADO_BADGE[row.estado]
       )}
+      title={row.estado === 'NO_CONFORME' ? `${row.pendientes} hallazgo(s) por solucionar` : undefined}
     >
-      {row.estado === 'FINALIZADA' ? 'FINALIZADA' : 'EN CURSO'}
+      {ESTADO_LABEL[row.estado]}
+      {row.estado === 'NO_CONFORME' ? ` · ${row.pendientes}` : ''}
     </span>
   )
   const accionesFila = (row: Fila) => (
@@ -170,7 +189,13 @@ export default function VisitasPrevencionPage() {
             Editar
           </DropdownMenuItem>
         ) : null}
-        {row.estado === 'FINALIZADA' ? (
+        {puedeEditar && row.estado === 'NO_CONFORME' ? (
+          <DropdownMenuItem onClick={() => irA(row.id)}>
+            <Pencil className="size-4" />
+            Registrar soluciones
+          </DropdownMenuItem>
+        ) : null}
+        {row.estado !== 'EN_CURSO' ? (
           <DropdownMenuItem
             onClick={() => window.open(`/api/prevencion/visitas/${row.id}/reporte.pdf`, '_blank')}
           >
@@ -280,6 +305,30 @@ export default function VisitasPrevencionPage() {
                   {inspectores.map((i) => (
                     <SelectItem key={i.id} value={i.id}>
                       {i.nombre}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1">
+              <label className="text-[11px] font-semibold tracking-wide text-label">ESTADO</label>
+              <Select
+                value={estadoFiltro}
+                onValueChange={(v) => {
+                  if (typeof v === 'string') {
+                    setEstadoFiltro(v)
+                    setPage(1)
+                  }
+                }}
+                items={ESTADO_FILTRO}
+              >
+                <SelectTrigger className="h-10 w-full sm:w-44">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {Object.entries(ESTADO_FILTRO).map(([v, l]) => (
+                    <SelectItem key={v} value={v}>
+                      {l}
                     </SelectItem>
                   ))}
                 </SelectContent>

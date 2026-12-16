@@ -75,7 +75,7 @@ Columnas: **Lote, Completados, Objetados, En proceso, Vencidos, No iniciados**.
 - **R-2** La observación es obligatoria; la foto es opcional (≤ `IMAGEN_MAX_MB`, se optimiza con la calidad configurada).
 - **R-3** La corrección no se puede deshacer ni borrar (traza de auditoría). Una nueva disconformidad requiere aplicar el formulario de nuevo.
 - **R-4** Corregir no cambia `fechaRevision`, `fechaHora` ni el autor del registro.
-- **R-5** Objetado aplica solo a Técnica (Prevención no tiene ciclo de corrección, CLAUDE.md §7).
+- **R-5** Objetado aplica solo a registros técnicos. (Las visitas de Prevención tienen su propio ciclo desde el 09-12-2026: hallazgo → solución, visita `NO_CONFORME` → `FINALIZADA` — `prevencion.md §11`.)
 
 ## 7. Validaciones
 

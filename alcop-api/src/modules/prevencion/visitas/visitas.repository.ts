@@ -17,6 +17,15 @@ const hallazgoInclude = {
     orderBy: { orden: 'asc' as const },
     select: { id: true, mimetype: true, calidad: true, tamano: true, ancho: true, alto: true, orden: true },
   },
+  solucion: {
+    select: {
+      id: true,
+      observacion: true,
+      creadoEn: true,
+      usuario: { select: { id: true, nombre: true } },
+      foto: { select: { id: true } },
+    },
+  },
 } as const
 
 const detalleInclude = {
@@ -35,6 +44,8 @@ const listaInclude = {
   _count: { select: { hallazgos: { where: { eliminadoEn: null } } } },
 } as const
 
+type EstadoVisitaLit = 'EN_CURSO' | 'NO_CONFORME' | 'FINALIZADA'
+
 /** Acceso a datos de Visitas de Prevención (CLAUDE.md §12.2). */
 export const visitasRepository = {
   async listar(
@@ -43,7 +54,7 @@ export const visitasRepository = {
       q?: string
       obraId?: number
       usuarioId?: string
-      estado?: 'EN_CURSO' | 'FINALIZADA'
+      estado?: EstadoVisitaLit
       orden: 'fecha' | 'obra' | 'inspector'
       dir: 'asc' | 'desc'
     },
@@ -71,6 +82,17 @@ export const visitasRepository = {
       prisma.visitaPrevencion.count({ where }),
     ])
     return { rows, total }
+  },
+
+  /** Hallazgos vivos sin solución, por visita (para el listado). */
+  async pendientesPorVisita(visitaIds: number[]) {
+    if (!visitaIds.length) return new Map<number, number>()
+    const rows = await prisma.hallazgoPrevencion.groupBy({
+      by: ['visitaId'],
+      where: { visitaId: { in: visitaIds }, eliminadoEn: null, solucion: null },
+      _count: { _all: true },
+    })
+    return new Map(rows.map((r) => [r.visitaId, r._count._all]))
   },
 
   async inspectores(alcance: AlcanceObras) {
@@ -102,6 +124,14 @@ export const visitasRepository = {
             subcategoria: { select: { nombre: true } },
             nivelRiesgo: { select: { nombre: true } },
             fotos: { orderBy: { orden: 'asc' }, select: { mimetype: true, data: { select: { datos: true } } } },
+            solucion: {
+              select: {
+                observacion: true,
+                creadoEn: true,
+                usuario: { select: { nombre: true } },
+                foto: { select: { mimetype: true, data: { select: { datos: true } } } },
+              },
+            },
           },
         },
       },
@@ -165,7 +195,7 @@ export const visitasRepository = {
     const rows = await tx.$queryRaw<
       Array<{
         obraId: number
-        estado: 'EN_CURSO' | 'FINALIZADA'
+        estado: EstadoVisitaLit
         horaInicio: string | null
         horaTermino: string | null
         actualizadoPor: string | null
@@ -187,10 +217,21 @@ export const visitasRepository = {
     })
   },
 
-  async finalizar(id: number, resumenFinal: string | null, actualizadoPor: string, db: DbClient = prisma, horaTermino?: string) {
+  /**
+   * Cierra la captura: NO_CONFORME si quedan hallazgos sin solución, si no FINALIZADA
+   * (prevencion.md §11).
+   */
+  async finalizar(
+    id: number,
+    estado: 'NO_CONFORME' | 'FINALIZADA',
+    resumenFinal: string | null,
+    actualizadoPor: string,
+    db: DbClient = prisma,
+    horaTermino?: string
+  ) {
     return db.visitaPrevencion.update({
       where: { id },
-      data: { estado: 'FINALIZADA', resumenFinal, actualizadoPor, ...(horaTermino ? { horaTermino } : {}) },
+      data: { estado, resumenFinal, actualizadoPor, ...(horaTermino ? { horaTermino } : {}) },
       include: detalleInclude,
     })
   },
@@ -317,6 +358,48 @@ export const visitasRepository = {
 
   async softDeleteHallazgo(hallazgoId: number, eliminadoPor: string, db: DbClient = prisma) {
     return db.hallazgoPrevencion.update({ where: { id: hallazgoId }, data: { eliminadoEn: new Date(), eliminadoPor } })
+  },
+
+  // ─── Soluciones (prevencion.md §11) ──────────────────────────────────────────
+  async contarPendientes(visitaId: number, db: DbClient = prisma) {
+    return db.hallazgoPrevencion.count({ where: { visitaId, eliminadoEn: null, solucion: null } })
+  },
+
+  async hallazgoConSolucion(hallazgoId: number, db: DbClient = prisma) {
+    return db.hallazgoPrevencion.findFirst({
+      where: { id: hallazgoId, eliminadoEn: null },
+      select: { id: true, visitaId: true, solucion: { select: { id: true } } },
+    })
+  },
+
+  /** Registra la solución (+ foto opcional). Corre dentro de la transacción del service. */
+  async crearSolucion(
+    tx: Prisma.TransactionClient,
+    data: { hallazgoId: number; observacion: string; usuarioId: string },
+    foto: { mimetype: string; calidad: CalidadImagen; tamano: number; ancho: number | null; alto: number | null; datos: Buffer } | null
+  ) {
+    const s = await tx.solucionHallazgoPrevencion.create({ data, select: { id: true } })
+    if (foto) {
+      const { datos, ...meta } = foto
+      await tx.solucionHallazgoPrevencionFoto.create({ data: { ...meta, solucionId: s.id, data: { create: { datos } } } })
+    }
+    return s
+  },
+
+  /** NO_CONFORME → FINALIZADA al solucionar el último hallazgo (no cambia el autor de la visita). */
+  async marcarFinalizada(id: number, tx: Prisma.TransactionClient) {
+    await tx.visitaPrevencion.update({ where: { id }, data: { estado: 'FINALIZADA' } })
+  },
+
+  async buscarFotoSolucion(fotoId: number) {
+    return prisma.solucionHallazgoPrevencionFoto.findFirst({
+      where: { id: fotoId, solucion: { hallazgo: { eliminadoEn: null, visita: { eliminadoEn: null } } } },
+      select: {
+        mimetype: true,
+        data: { select: { datos: true } },
+        solucion: { select: { hallazgo: { select: { visita: { select: { obraId: true } } } } } },
+      },
+    })
   },
 
   // ─── Fotos ──────────────────────────────────────────────────────────────────

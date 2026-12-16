@@ -189,7 +189,7 @@ export async function guardarVisitaServidor(area: AreaCodigo, v: VisitaDetalle<H
     const ids = new Set(v.hallazgos.map((h) => h.id))
     if (local.quitados) local.quitados = local.quitados.filter((id) => ids.has(id))
     if (local.editados) for (const k of Object.keys(local.editados)) if (!ids.has(Number(k))) delete local.editados[k]
-    if (v.estado === 'FINALIZADA') {
+    if (v.estado !== 'EN_CURSO') {
       delete local.estado
       delete local.resumenFinal
       delete local.horaTermino

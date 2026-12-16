@@ -1,6 +1,6 @@
 # prevencion.md — Prevención: Visitas y Hallazgos (ALCOP)
 
-> Estado: **spec cerrado v0.2 (22-10-2026)** — Q&A con Christian. Olas 1 y 2 implementadas y cerradas. Pendiente: Análisis IA (ola aparte) y, en Etapa 2, la georreferenciación GPS (ver §10). Implementación por olas.
+> Estado: **spec cerrado v0.3 (09-12-2026 — §11 solución obligatoria de hallazgos; v0.2 22-10-2026)** — Q&A con Christian. Olas 1 y 2 implementadas y cerradas. Pendiente: Análisis IA (ola aparte) y, en Etapa 2, la georreferenciación GPS (ver §10). Implementación por olas.
 > - **Ola 1 (implementada, 22-10-2026):** clasificación de hallazgos de prevención = **Categoría › Subcategoría** (mantenedores anidados) + `NivelRiesgo` (ya existía). Se reubicó la UI de Categorías a *Datos Maestros › Prevención* (`/prevencion/categorias`, `/prevencion/subcategorias`); dejó de colgar de rutas de formulario.
 > - **Ola 2 (implementada, 22-10-2026):** módulo de **Visitas de Prevención** (visita → hallazgos → reporte PDF), calcado del de Visitas Técnicas (`tecnica.md`) con las diferencias de §5. Backend `prevencion/visitas/*` bajo `/api/prevencion` (permiso `PREV_INSPECCION`); modelos `VisitaPrevencion`/`HallazgoPrevencion` + fotos en BD; fotos en el **alta** del hallazgo (multipart, igual que técnica item 2; tope 10, calidad común al lote); frontend lista `/registro/inspeccion-prevencion` + captura `[id]`.
 >
@@ -8,7 +8,7 @@
 
 ## 1. Propósito
 
-Registrar en terreno los **hallazgos de prevención** de una obra dentro de una **visita**, clasificados por Categoría › Subcategoría y Nivel de Riesgo, con un plazo de solución, fotos y comentario; y emitir un reporte. A diferencia de Técnica, **no hay unidad de lote** ni ciclo de corrección (el hallazgo queda como registro histórico).
+Registrar en terreno los **hallazgos de prevención** de una obra dentro de una **visita**, clasificados por Categoría › Subcategoría y Nivel de Riesgo, con un plazo de solución, fotos y comentario; y emitir un reporte. A diferencia de Técnica, **no hay unidad de lote**. Desde el 09-12-2026 **todo hallazgo debe solucionarse** (§11): la visita queda *No conforme* hasta registrar la solución de cada uno.
 
 ## 2. Actores
 
@@ -101,7 +101,7 @@ model HallazgoPrevencionFotoData { id, fotoId @unique, datos Bytes }
 ## 8. Estados
 
 - Catálogos: `activo` true/false + soft delete.
-- (Ola 2) `VisitaPrevencion.estado`: `EN_CURSO` → `FINALIZADA`.
+- (Ola 2) `VisitaPrevencion.estado`: `EN_CURSO` → `NO_CONFORME` → `FINALIZADA` (ver §11). Hallazgo: *Pendiente* → *Solucionado* (derivado de tener `SolucionHallazgoPrevencion`).
 
 ## 9. Integraciones
 
@@ -116,3 +116,19 @@ model HallazgoPrevencionFotoData { id, fotoId @unique, datos Bytes }
 - [ ] **GPS/georreferenciación de la visita** (`alcop-esquema.html` §07): **diferido a la Etapa 2 (app móvil)** por decisión de Christian (22-10-2026) — la captura de ubicación es nativa del flujo en terreno; en la web de Etapa 1 no se implementa. Compromiso del alcance comercial igualmente vigente, solo reprogramado de etapa.
 - [ ] **Responsable del hallazgo** (`alcop-esquema.html §06` "con foto y responsable"): **diferido a una ola posterior** por decisión de Christian (22-10-2026) — **no implementado en Etapa 1 ni en front ni en API** (se retiró el campo que se había agregado). Compromiso del alcance comercial igualmente vigente, solo reprogramado. Al retomarlo, resolver obligatoriedad y semántica (texto libre vs. relación a usuario) — ver arbitraje QA-OKA-013.
 - [ ] Análisis IA de prevención (adaptador genérico) — ola aparte.
+- [ ] Solución desde la app móvil (v0.1 la app solo muestra el estado y la solución; se registra en la web, igual que la corrección de técnica).
+- [ ] Visitas FINALIZADAS antes del 09-12-2026: quedan como están (histórico, sin solución exigida). Si ALCOP quiere llevarlas a No conforme, es un UPDATE puntual.
+
+## 11. Solución obligatoria de hallazgos (09-12-2026, pedido de Christian)
+
+Supersede el "histórico sin apertura/cierre" de §1/§6 y de CLAUDE.md §7: en Prevención **todos los hallazgos** (cualquier nivel de riesgo) deben corregirse.
+
+- **Modelo:** `EstadoVisita` gana `NO_CONFORME` (solo lo usa Prevención). `SolucionHallazgoPrevencion` (1 por hallazgo, `hallazgoId @unique`): `observacion` (1–2000, obligatoria), `usuarioId`, `creadoEn`, foto opcional en `SolucionHallazgoPrevencionFoto` + `...FotoData` (bytea, mismo patrón que `CorreccionFoto`). Migración `20261209000000_solucion_hallazgos_prevencion`.
+- **Finalizar:** mismas validaciones de siempre; si quedan hallazgos sin solución la visita queda **`NO_CONFORME`** (en la práctica siempre, porque los hallazgos se solucionan después de finalizar). Contenido de solo lectura, igual que finalizada.
+- **Solucionar:** `POST /api/prevencion/visitas/:id/hallazgos/:hallazgoId/solucion` (multipart: `observacion`, `imagen` opcional, `calidad` opcional), `PREV_INSPECCION` TOTAL + acceso a la obra. En una transacción con lock de la visita: crea la solución (+ foto) y, si no quedan pendientes, la visita pasa a **`FINALIZADA`**. Devuelve el detalle de la visita.
+- **Foto:** `GET /api/prevencion/soluciones/fotos/:fotoId` (`PREV_INSPECCION` LECTURA + acceso a la obra).
+- **Reglas:** solo en visitas `NO_CONFORME` (409 en `EN_CURSO`/`FINALIZADA`); un hallazgo se soluciona una sola vez (409); la solución no se edita ni borra (traza); no cambia `actualizadoPor` de la visita (el autor de la finalización sigue siendo quien finalizó — finalizar idempotente). 404 hallazgo de otra visita; 422 observación vacía/larga o imagen inválida; 413 imagen grande.
+- **DTO:** cada hallazgo trae `solucion { id, observacion, usuario, creadoEn, fotoUrl } | null`; el listado trae `pendientes` y acepta `estado=NO_CONFORME`.
+- **Reporte PDF:** disponible en `NO_CONFORME` y `FINALIZADA`; bajo cada hallazgo muestra "Solucionado el … por …" + observación + foto, o "Pendiente de solución".
+- **Web:** badge NO CONFORME (rojo) con N pendientes y filtro por estado en la lista; en el detalle, aviso de pendientes, badge Pendiente/Solucionado por hallazgo y botón **Registrar solución** (diálogo: observación obligatoria + foto de verificación opcional).
+- **App:** muestra el estado No conforme y la solución; al finalizar sin conexión la visita de prevención queda localmente No conforme.

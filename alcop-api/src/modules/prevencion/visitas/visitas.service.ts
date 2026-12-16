@@ -28,6 +28,7 @@ import type {
   CrearHallazgoInput,
   CrearVisitaInput,
   FinalizarVisitaInput,
+  SolucionarHallazgoInput,
 } from './visitas.schema.js'
 import type { FotoDTO, HallazgoDTO, VisitaDetalleDTO, VisitaDTO } from './visitas.types.js'
 
@@ -50,6 +51,13 @@ type HallazgoRow = {
   subcategoria: { id: number; nombre: string }
   nivelRiesgo: { id: number; nombre: string }
   fotos: FotoRow[]
+  solucion: {
+    id: number
+    observacion: string
+    creadoEn: Date
+    usuario: { id: string; nombre: string }
+    foto: { id: number } | null
+  } | null
   origen: OrigenRegistro
   capturadoEn: Date | null
   creadoEn: Date
@@ -73,6 +81,8 @@ function fotoToDTO(f: FotoRow): FotoDTO {
   return { ...f, url: `/api/prevencion/fotos/${f.id}` }
 }
 
+const fotoSolucionUrl = (id: number) => `/api/prevencion/soluciones/fotos/${id}`
+
 function hallazgoToDTO(h: HallazgoRow): HallazgoDTO {
   return {
     id: h.id,
@@ -84,6 +94,15 @@ function hallazgoToDTO(h: HallazgoRow): HallazgoDTO {
     comentario: h.comentario,
     orden: h.orden,
     fotos: h.fotos.map(fotoToDTO),
+    solucion: h.solucion
+      ? {
+          id: h.solucion.id,
+          observacion: h.solucion.observacion,
+          usuario: h.solucion.usuario,
+          creadoEn: h.solucion.creadoEn.toISOString(),
+          fotoUrl: h.solucion.foto ? fotoSolucionUrl(h.solucion.foto.id) : null,
+        }
+      : null,
     origen: h.origen,
     capturadoEn: h.capturadoEn ? h.capturadoEn.toISOString() : null,
     creadoEn: h.creadoEn.toISOString(),
@@ -116,13 +135,15 @@ function baseVisitaDTO(row: {
   }
 }
 
-function toDTO(row: Parameters<typeof baseVisitaDTO>[0] & { _count: { hallazgos: number } }): VisitaDTO {
-  return { ...baseVisitaDTO(row), hallazgos: row._count.hallazgos }
+function toDTO(row: Parameters<typeof baseVisitaDTO>[0] & { _count: { hallazgos: number } }, pendientes: number): VisitaDTO {
+  return { ...baseVisitaDTO(row), hallazgos: row._count.hallazgos, pendientes }
 }
 
 function detalleToDTO(row: VisitaRow): VisitaDetalleDTO {
   return { ...baseVisitaDTO(row), resumenFinal: row.resumenFinal, hallazgos: row.hallazgos.map(hallazgoToDTO) }
 }
+
+const VISITA_CERRADA = 'La visita ya fue finalizada; no se puede modificar.'
 
 /** Bloquea la visita (FOR UPDATE) y exige acceso a su obra. */
 async function lockVisita(tx: Prisma.TransactionClient, visitaId: number, actor: AlcanceObras) {
@@ -139,7 +160,7 @@ async function lockVisitaEnCurso(
   actor: AlcanceObras
 ): Promise<{ obraId: number; horaInicio: string | null; horaTermino: string | null }> {
   const v = await lockVisita(tx, visitaId, actor)
-  if (v.estado !== 'EN_CURSO') throw new ConflictError('La visita está finalizada; no se puede modificar.')
+  if (v.estado !== 'EN_CURSO') throw new ConflictError(VISITA_CERRADA)
   return { obraId: v.obraId, horaInicio: v.horaInicio, horaTermino: v.horaTermino }
 }
 
@@ -150,7 +171,7 @@ export const visitasService = {
       q?: string
       obraId?: number
       usuarioId?: string
-      estado?: 'EN_CURSO' | 'FINALIZADA'
+      estado?: EstadoVisita
       orden: 'fecha' | 'obra' | 'inspector'
       dir: 'asc' | 'desc'
     },
@@ -158,7 +179,8 @@ export const visitasService = {
   ): Promise<Paginated<VisitaDTO>> {
     if (opts.obraId) await obrasService.asegurarAcceso(actor, opts.obraId)
     const { rows, total } = await visitasRepository.listar(pagination, opts, actor)
-    return paginate(rows.map(toDTO), total, pagination)
+    const pendientes = await visitasRepository.pendientesPorVisita(rows.map((r) => r.id))
+    return paginate(rows.map((r) => toDTO(r, pendientes.get(r.id) ?? 0)), total, pagination)
   },
 
   /** Solo inspectores con visitas en obras visibles para el actor (QA-OL-002). */
@@ -178,7 +200,7 @@ export const visitasService = {
     const data = await visitasRepository.reporteData(id)
     if (!data) throw new NotFoundError('Visita', String(id))
     await obrasService.asegurarAcceso(actor, data.obra.id)
-    if (data.estado !== 'FINALIZADA') {
+    if (data.estado === 'EN_CURSO') {
       throw new ConflictError('El reporte solo está disponible una vez finalizada la visita.')
     }
     const sincronizacion = textoSincronizacion(data.capturadoEn, data.creadoEn)
@@ -236,14 +258,17 @@ export const visitasService = {
     })
   },
 
-  /** Finaliza la visita. Idempotente para quien la finalizó (reintentos de la app). */
+  /**
+   * Finaliza la captura. Con hallazgos sin solución queda NO_CONFORME (prevencion.md §11);
+   * pasa a FINALIZADA al solucionar el último. Idempotente para quien la finalizó.
+   */
   async finalizar(id: number, data: FinalizarVisitaInput, actor: AlcanceObras): Promise<VisitaDetalleDTO> {
     const actualizadoPor = actor.usuarioId
     let yaFinalizada = false
     const visita = await prisma.$transaction(async (tx) => {
       const v = await lockVisita(tx, id, actor)
-      if (v.estado === 'FINALIZADA') {
-        if (v.actualizadoPor !== actualizadoPor) throw new ConflictError('La visita está finalizada; no se puede modificar.')
+      if (v.estado !== 'EN_CURSO') {
+        if (v.actualizadoPor !== actualizadoPor) throw new ConflictError(VISITA_CERRADA)
         yaFinalizada = true
         const row = await visitasRepository.buscarPorId(id)
         return detalleToDTO(row!)
@@ -258,11 +283,61 @@ export const visitasService = {
       if (data.horaTermino && v.horaInicio && data.horaTermino < v.horaInicio) {
         throw new BusinessError('VALIDATION_ERROR', 'La hora de término no puede ser anterior al inicio.', 422)
       }
-      const row = await visitasRepository.finalizar(id, data.resumenFinal ?? null, actualizadoPor, tx, data.horaTermino)
+      const pendientes = await visitasRepository.contarPendientes(id, tx)
+      const estado = pendientes > 0 ? 'NO_CONFORME' : 'FINALIZADA'
+      const row = await visitasRepository.finalizar(id, estado, data.resumenFinal ?? null, actualizadoPor, tx, data.horaTermino)
       return detalleToDTO(row)
     })
     if (!yaFinalizada) encolarPush({ tipo: 'visita-finalizada', area: 'PREVENCION', visitaId: id, actorId: actualizadoPor })
     return visita
+  },
+
+  /**
+   * Registra la solución de un hallazgo (observación obligatoria + foto opcional) en una
+   * visita NO_CONFORME. Al solucionar el último pendiente la visita pasa a FINALIZADA.
+   */
+  async solucionarHallazgo(
+    visitaId: number,
+    hallazgoId: number,
+    input: SolucionarHallazgoInput,
+    archivo: { buffer: Buffer } | null,
+    calidad: CalidadImagen | null,
+    actor: AlcanceObras
+  ): Promise<VisitaDetalleDTO> {
+    let foto: Awaited<ReturnType<typeof optimizarImagen>> | null = null
+    let calidadEf: CalidadImagen | null = null
+    if (archivo && archivo.buffer.length > 0) {
+      if (archivo.buffer.length > env.IMAGEN_MAX_MB * 1024 * 1024) {
+        throw new BusinessError('ARCHIVO_DEMASIADO_GRANDE', `La foto supera el límite de ${env.IMAGEN_MAX_MB} MB. Elige una resolución menor en la cámara e intenta de nuevo.`, 413)
+      }
+      if (!(await esImagenValida(archivo.buffer))) throw new BusinessError('ARCHIVO_INVALIDO', 'El archivo no es una imagen válida.', 422)
+      calidadEf = calidad ?? (await configuracionService.obtenerCalidadImagen())
+      foto = await optimizarImagen(archivo.buffer, calidadEf)
+    }
+    await prisma.$transaction(async (tx) => {
+      const v = await lockVisita(tx, visitaId, actor)
+      if (v.estado === 'EN_CURSO') throw new ConflictError('Finaliza la visita antes de registrar soluciones.')
+      if (v.estado !== 'NO_CONFORME') throw new ConflictError('La visita no tiene hallazgos pendientes de solución.')
+      const h = await visitasRepository.hallazgoConSolucion(hallazgoId, tx)
+      if (!h || h.visitaId !== visitaId) throw new NotFoundError('Hallazgo', String(hallazgoId))
+      if (h.solucion) throw new ConflictError('El hallazgo ya está solucionado.')
+      await visitasRepository.crearSolucion(
+        tx,
+        { hallazgoId, observacion: input.observacion, usuarioId: actor.usuarioId },
+        foto && calidadEf
+          ? { mimetype: foto.mimetype, calidad: calidadEf, tamano: foto.tamano, ancho: foto.ancho, alto: foto.alto, datos: foto.buffer }
+          : null
+      )
+      if ((await visitasRepository.contarPendientes(visitaId, tx)) === 0) await visitasRepository.marcarFinalizada(visitaId, tx)
+    })
+    return this.obtener(visitaId)
+  },
+
+  async descargarFotoSolucion(fotoId: number, actor: AlcanceObras): Promise<{ datos: Buffer; mimetype: string }> {
+    const f = await visitasRepository.buscarFotoSolucion(fotoId)
+    if (!f?.data) throw new NotFoundError('Foto', String(fotoId))
+    await obrasService.asegurarAcceso(actor, f.solucion.hallazgo.visita.obraId)
+    return { datos: Buffer.from(f.data.datos), mimetype: f.mimetype }
   },
 
   async eliminar(id: number, actor: AlcanceObras): Promise<void> {

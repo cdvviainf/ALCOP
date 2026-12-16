@@ -115,18 +115,18 @@ model Area {
 }
 
 model Usuario {
-  id                       String                   @id @default(cuid()) // String — referencia Better Auth
+  id                       String                       @id @default(cuid()) // String — referencia Better Auth
   // Enlace 1:1 con la identidad de Better Auth (auth_user.id). Nullable: un
   // Usuario puede existir sin credencial todavía; sin authUserId no autentica.
   // Columna + @unique (sin navegación de relación: el guard hace findFirst).
-  authUserId               String?                  @unique
+  authUserId               String?                      @unique
   nombre                   String
-  email                    String                   @unique
-  activo                   Boolean                  @default(true)
+  email                    String                       @unique
+  activo                   Boolean                      @default(true)
   // Administrador transversal (acceso TOTAL a todo; el perfil se ignora).
-  esAdmin                  Boolean                  @default(false)
+  esAdmin                  Boolean                      @default(false)
   perfilId                 Int?
-  perfil                   Perfil?                  @relation(fields: [perfilId], references: [id])
+  perfil                   Perfil?                      @relation(fields: [perfilId], references: [id])
   obras                    UsuarioObra[]
   titularidades            ObraTitular[]
   respuestas               RespuestaFormulario[]
@@ -136,7 +136,8 @@ model Usuario {
   programacionesPrevencion ProgramacionPrevencion[]
   dispositivosPush         DispositivoPush[]
   correcciones             CorreccionRespuesta[]
-  creadoEn                 DateTime                 @default(now())
+  solucionesPrevencion     SolucionHallazgoPrevencion[]
+  creadoEn                 DateTime                     @default(now())
   creadoPor                String?
   eliminadoEn              DateTime?
 }
@@ -641,6 +642,7 @@ model ObraLote {
 
 enum EstadoVisita {
   EN_CURSO
+  NO_CONFORME // solo Prevención: finalizada con hallazgos aún no solucionados (prevencion.md §11)
   FINALIZADA
 }
 
@@ -789,29 +791,30 @@ model VisitaPrevencion {
 }
 
 model HallazgoPrevencion {
-  id             Int                      @id @default(autoincrement())
+  id             Int                         @id @default(autoincrement())
   visitaId       Int
-  visita         VisitaPrevencion         @relation(fields: [visitaId], references: [id])
+  visita         VisitaPrevencion            @relation(fields: [visitaId], references: [id])
   categoriaId    Int
-  categoria      CategoriaFormulario      @relation(fields: [categoriaId], references: [id])
+  categoria      CategoriaFormulario         @relation(fields: [categoriaId], references: [id])
   subcategoriaId Int
-  subcategoria   SubcategoriaFormulario   @relation(fields: [subcategoriaId], references: [id])
+  subcategoria   SubcategoriaFormulario      @relation(fields: [subcategoriaId], references: [id])
   nivelRiesgoId  Int
-  nivelRiesgo    NivelRiesgo              @relation(fields: [nivelRiesgoId], references: [id])
+  nivelRiesgo    NivelRiesgo                 @relation(fields: [nivelRiesgoId], references: [id])
   plazoValor     Int // tiempo estimado de solución (> 0)
   plazoUnidad    PlazoUnidad
   comentario     String // obligatorio
-  orden          Int                      @default(0)
+  orden          Int                         @default(0)
   fotos          HallazgoPrevencionFoto[]
+  solucion       SolucionHallazgoPrevencion?
   // Modo sin conexión (Docs/app-movil-offline.md §4.3): id generado por el cliente
   // (idempotencia), hora de captura en el teléfono y origen. creadoEn = llegada al servidor.
-  clienteId      String?                  @unique @db.Uuid
+  clienteId      String?                     @unique @db.Uuid
   capturadoEn    DateTime?
-  origen         OrigenRegistro           @default(WEB)
+  origen         OrigenRegistro              @default(WEB)
   // Auditoría completa (nucleo-compartido.md §6 — tabla nueva, QA-OKA-019).
-  creadoEn       DateTime                 @default(now())
+  creadoEn       DateTime                    @default(now())
   creadoPor      String?
-  actualizadoEn  DateTime?                @updatedAt
+  actualizadoEn  DateTime?                   @updatedAt
   actualizadoPor String?
   eliminadoEn    DateTime?
   eliminadoPor   String?
@@ -843,6 +846,40 @@ model HallazgoPrevencionFotoData {
   id     Int                    @id @default(autoincrement())
   fotoId Int                    @unique
   foto   HallazgoPrevencionFoto @relation(fields: [fotoId], references: [id])
+  datos  Bytes
+}
+
+// Solución de un hallazgo de prevención (Docs/prevencion.md §11): una por hallazgo,
+// observación obligatoria + foto opcional. Con ella el hallazgo queda Solucionado.
+// Traza: no se edita ni borra.
+model SolucionHallazgoPrevencion {
+  id          Int                             @id @default(autoincrement())
+  hallazgoId  Int                             @unique
+  hallazgo    HallazgoPrevencion              @relation(fields: [hallazgoId], references: [id])
+  observacion String
+  usuarioId   String
+  usuario     Usuario                         @relation(fields: [usuarioId], references: [id])
+  foto        SolucionHallazgoPrevencionFoto?
+  creadoEn    DateTime                        @default(now())
+}
+
+model SolucionHallazgoPrevencionFoto {
+  id         Int                                 @id @default(autoincrement())
+  solucionId Int                                 @unique
+  solucion   SolucionHallazgoPrevencion          @relation(fields: [solucionId], references: [id])
+  mimetype   String
+  calidad    CalidadImagen
+  tamano     Int
+  ancho      Int?
+  alto       Int?
+  data       SolucionHallazgoPrevencionFotoData?
+  creadoEn   DateTime                            @default(now())
+}
+
+model SolucionHallazgoPrevencionFotoData {
+  id     Int                            @id @default(autoincrement())
+  fotoId Int                            @unique
+  foto   SolucionHallazgoPrevencionFoto @relation(fields: [fotoId], references: [id])
   datos  Bytes
 }
 

@@ -2,7 +2,7 @@
 
 import { use, useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { FileText, Loader2, Pencil, Plus, Trash2, X } from 'lucide-react'
+import { CheckCircle2, FileText, Loader2, Pencil, Plus, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { mensajeErrorFoto, prepararFoto, prepararFotos, SUBIDA_TIMEOUT_MS } from '@/lib/foto'
 
@@ -13,7 +13,7 @@ import { BreadcrumbBar } from '@/components/layout/top-bar'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 
 interface Me {
@@ -37,7 +37,17 @@ interface Hallazgo {
   plazoUnidad: PlazoUnidad
   comentario: string
   fotos: Foto[]
+  /** Solución registrada (null = pendiente) — prevencion.md §11. */
+  solucion: Solucion | null
 }
+interface Solucion {
+  id: number
+  observacion: string
+  usuario: { id: string; nombre: string }
+  creadoEn: string
+  fotoUrl: string | null
+}
+type EstadoVisita = 'EN_CURSO' | 'NO_CONFORME' | 'FINALIZADA'
 interface Visita {
   id: number
   obra: { id: number; codigo: string; nombre: string }
@@ -45,7 +55,7 @@ interface Visita {
   fecha: string
   horaInicio: string | null
   horaTermino: string | null
-  estado: 'EN_CURSO' | 'FINALIZADA'
+  estado: EstadoVisita
   resumenFinal: string | null
   hallazgos: Hallazgo[]
 }
@@ -63,6 +73,21 @@ interface Area {
 const CALIDADES = ['ORIGINAL', 'OPTIMIZADA', 'MEDIA', 'BAJA']
 const MAX_FOTOS_ALTA = 10
 const calidadLabel = (c: string) => c.charAt(0) + c.slice(1).toLowerCase()
+const ESTADO_BADGE: Record<EstadoVisita, string> = {
+  EN_CURSO: 'bg-warn-bg text-warn-fg',
+  NO_CONFORME: 'bg-destructive/10 text-destructive',
+  FINALIZADA: 'bg-ok-bg text-ok-fg',
+}
+const ESTADO_LABEL: Record<EstadoVisita, string> = { EN_CURSO: 'EN CURSO', NO_CONFORME: 'NO CONFORME', FINALIZADA: 'FINALIZADA' }
+const fechaHora = (iso: string) =>
+  new Intl.DateTimeFormat('es-CL', {
+    timeZone: 'America/Santiago',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(new Date(iso))
 const plazoTexto = (v: number, u: PlazoUnidad) => `${v} ${u === 'HORAS' ? 'hora' : 'día'}${v === 1 ? '' : 's'}`
 
 /** Agrupa hallazgos por categoría, preservando el orden de aparición. */
@@ -90,6 +115,9 @@ export default function VisitaPrevencionDetallePage({ params }: { params: Promis
   })
   const puedeEditarGlobal = me?.esAdmin === true || me?.permisos?.['PREV_INSPECCION'] === 'TOTAL'
   const editable = Boolean(visita && visita.estado === 'EN_CURSO' && puedeEditarGlobal)
+  // Soluciones: solo en visitas NO_CONFORME (finalizadas con hallazgos pendientes).
+  const solucionable = Boolean(visita && visita.estado === 'NO_CONFORME' && puedeEditarGlobal)
+  const pendientes = visita ? visita.hallazgos.filter((h) => !h.solucion).length : 0
 
   // Área PREVENCION (para cargar categorías) + niveles de riesgo.
   const { data: areasResp } = useQuery({
@@ -109,6 +137,7 @@ export default function VisitaPrevencionDetallePage({ params }: { params: Promis
   const [borrador, setBorrador] = useState<EstadoBorrador>('vacio')
   const [editarOpen, setEditarOpen] = useState(false)
   const [editandoHallazgo, setEditandoHallazgo] = useState<Hallazgo | null>(null)
+  const [solucionando, setSolucionando] = useState<Hallazgo | null>(null)
 
   const quitarHallazgo = useMutation({
     mutationFn: (hid: number) => api.delete(`prevencion/visitas/${id}/hallazgos/${hid}`),
@@ -156,10 +185,10 @@ export default function VisitaPrevencionDetallePage({ params }: { params: Promis
                 <span
                   className={cn(
                     'inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-semibold tracking-wide',
-                    visita.estado === 'FINALIZADA' ? 'bg-ok-bg text-ok-fg' : 'bg-warn-bg text-warn-fg'
+                    ESTADO_BADGE[visita.estado]
                   )}
                 >
-                  {visita.estado === 'FINALIZADA' ? 'FINALIZADA' : 'EN CURSO'}
+                  {ESTADO_LABEL[visita.estado]}
                 </span>
               </div>
               <p className="mt-1 text-sm text-muted-foreground">
@@ -168,7 +197,7 @@ export default function VisitaPrevencionDetallePage({ params }: { params: Promis
               </p>
             </div>
             <div className="flex gap-2">
-              {visita.estado === 'FINALIZADA' ? (
+              {visita.estado !== 'EN_CURSO' ? (
                 <a
                   href={`/api/prevencion/visitas/${visitaId}/reporte.pdf`}
                   target="_blank"
@@ -192,6 +221,13 @@ export default function VisitaPrevencionDetallePage({ params }: { params: Promis
             </div>
           </div>
         </div>
+
+        {visita.estado === 'NO_CONFORME' ? (
+          <div className="rounded-xl border border-destructive/30 bg-destructive/5 px-5 py-4 text-sm text-foreground">
+            <strong>{pendientes === 1 ? 'Queda 1 hallazgo' : `Quedan ${pendientes} hallazgos`} por solucionar.</strong> La visita
+            pasará a Finalizada cuando todos tengan su solución registrada (observación obligatoria y foto de verificación opcional).
+          </div>
+        ) : null}
 
         {/* Agregar hallazgo */}
         {editable && areaPrevencion ? (
@@ -219,6 +255,15 @@ export default function VisitaPrevencionDetallePage({ params }: { params: Promis
                             {h.nivelRiesgo.nombre}
                           </span>
                           <span className="text-xs text-muted-foreground">Plazo: {plazoTexto(h.plazoValor, h.plazoUnidad)}</span>
+                          {h.solucion ? (
+                            <span className="inline-flex items-center rounded-full bg-ok-bg px-2 py-0.5 text-[10px] font-semibold text-ok-fg">
+                              Solucionado
+                            </span>
+                          ) : visita.estado === 'NO_CONFORME' ? (
+                            <span className="inline-flex items-center rounded-full bg-destructive/10 px-2 py-0.5 text-[10px] font-semibold text-destructive">
+                              Pendiente
+                            </span>
+                          ) : null}
                         </div>
                         <p className="mt-1.5 whitespace-pre-wrap text-sm text-foreground">{h.comentario}</p>
                       </div>
@@ -247,6 +292,26 @@ export default function VisitaPrevencionDetallePage({ params }: { params: Promis
                       ))}
                     </div>
                     {editable ? <SubirFoto hallazgoId={h.id} onUploaded={invalidar} /> : null}
+
+                    {h.solucion ? (
+                      <div className="mt-3 rounded-lg border-l-4 border-ok-fg bg-ok-bg/30 px-3 py-2 text-sm">
+                        <p className="font-medium text-foreground">Solucionado</p>
+                        <p className="text-xs text-muted-foreground">
+                          {fechaHora(h.solucion.creadoEn)} · {h.solucion.usuario.nombre}
+                        </p>
+                        <p className="mt-1 whitespace-pre-wrap text-foreground">{h.solucion.observacion}</p>
+                        {h.solucion.fotoUrl ? (
+                          <a href={h.solucion.fotoUrl} target="_blank" rel="noreferrer">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img src={h.solucion.fotoUrl} alt="foto de verificación" className="mt-2 size-20 rounded-md border border-border object-cover" />
+                          </a>
+                        ) : null}
+                      </div>
+                    ) : solucionable ? (
+                      <Button variant="outline" size="sm" className="mt-3" onClick={() => setSolucionando(h)}>
+                        <CheckCircle2 className="size-4" /> Registrar solución
+                      </Button>
+                    ) : null}
                   </div>
                 ))}
               </div>
@@ -254,7 +319,7 @@ export default function VisitaPrevencionDetallePage({ params }: { params: Promis
           )}
         </div>
 
-        {visita.estado === 'FINALIZADA' && visita.resumenFinal ? (
+        {visita.estado !== 'EN_CURSO' && visita.resumenFinal ? (
           <div className="rounded-xl border border-border bg-card p-6">
             <h2 className="text-sm font-bold text-foreground">Resumen final</h2>
             <p className="mt-2 whitespace-pre-wrap text-sm text-foreground">{visita.resumenFinal}</p>
@@ -265,6 +330,17 @@ export default function VisitaPrevencionDetallePage({ params }: { params: Promis
       <Dialog open={finalizarOpen} onOpenChange={setFinalizarOpen}>
         {finalizarOpen ? (
           <FinalizarDialog visitaId={visitaId} borrador={borrador} onDone={() => { setFinalizarOpen(false); invalidar() }} onCancel={() => setFinalizarOpen(false)} />
+        ) : null}
+      </Dialog>
+
+      <Dialog open={solucionando !== null} onOpenChange={(o) => (!o ? setSolucionando(null) : undefined)}>
+        {solucionando ? (
+          <SolucionDialog
+            visitaId={visitaId}
+            hallazgo={solucionando}
+            onDone={() => { setSolucionando(null); invalidar() }}
+            onCancel={() => setSolucionando(null)}
+          />
         ) : null}
       </Dialog>
 
@@ -292,6 +368,80 @@ export default function VisitaPrevencionDetallePage({ params }: { params: Promis
         ) : null}
       </Dialog>
     </>
+  )
+}
+
+/** Solución de un hallazgo: observación obligatoria y foto de verificación opcional (prevencion.md §11). */
+function SolucionDialog({
+  visitaId,
+  hallazgo,
+  onDone,
+  onCancel,
+}: {
+  visitaId: number
+  hallazgo: Hallazgo
+  onDone: () => void
+  onCancel: () => void
+}) {
+  const [observacion, setObservacion] = useState('')
+  const [foto, setFoto] = useState<File | null>(null)
+  const solucionar = useMutation({
+    mutationFn: async () => {
+      const fd = new FormData()
+      fd.append('observacion', observacion.trim())
+      if (foto) fd.append('imagen', await prepararFoto(foto))
+      return api
+        .post(`prevencion/visitas/${visitaId}/hallazgos/${hallazgo.id}/solucion`, { body: fd, timeout: SUBIDA_TIMEOUT_MS })
+        .json<Visita>()
+    },
+    onSuccess: (v) => {
+      toast.success(v.estado === 'FINALIZADA' ? 'Hallazgo solucionado. La visita quedó finalizada.' : 'Hallazgo solucionado.')
+      onDone()
+    },
+    onError: (err: Error) => toast.error(foto ? mensajeErrorFoto(err) : err.message || 'No se pudo registrar la solución.'),
+  })
+  return (
+    <DialogContent>
+      <DialogHeader>
+        <DialogTitle>Registrar solución</DialogTitle>
+        <DialogDescription>
+          El hallazgo quedará Solucionado. Queda registrado quién y cuándo lo solucionó; la observación es obligatoria y no se
+          puede modificar después.
+        </DialogDescription>
+      </DialogHeader>
+      <div className="space-y-3">
+        <p className="text-sm text-muted-foreground">
+          {hallazgo.categoria.nombre} › {hallazgo.subcategoria.nombre} · {hallazgo.nivelRiesgo.nombre}
+        </p>
+        <div className="space-y-1.5">
+          <Label htmlFor="obs-solucion">
+            Observación <span className="text-destructive">*</span>
+          </Label>
+          <textarea
+            id="obs-solucion"
+            value={observacion}
+            maxLength={2000}
+            rows={4}
+            onChange={(e) => setObservacion(e.target.value)}
+            placeholder="Qué se hizo para solucionarlo y cómo se verificó"
+            className="w-full resize-none rounded-lg border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/40"
+          />
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="foto-solucion">Foto de verificación (opcional)</Label>
+          <Input id="foto-solucion" type="file" accept="image/*" onChange={(e) => setFoto(e.target.files?.[0] ?? null)} />
+        </div>
+      </div>
+      <DialogFooter>
+        <Button variant="outline" onClick={onCancel}>
+          Cancelar
+        </Button>
+        <Button disabled={!observacion.trim() || solucionar.isPending} onClick={() => solucionar.mutate()}>
+          {solucionar.isPending ? <Loader2 className="size-4 animate-spin" /> : <CheckCircle2 className="size-4" />}
+          Registrar solución
+        </Button>
+      </DialogFooter>
+    </DialogContent>
   )
 }
 
@@ -715,7 +865,7 @@ function FinalizarDialog({
           placeholder="Síntesis de la inspección…"
           className="w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         />
-        <p className="text-xs text-muted-foreground">Al finalizar, la visita queda en solo lectura.</p>
+        <p className="text-xs text-muted-foreground">Al finalizar, la visita queda en solo lectura y en estado No conforme hasta que cada hallazgo tenga su solución registrada.</p>
       </div>
       {borrador !== 'vacio' ? (
         <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">

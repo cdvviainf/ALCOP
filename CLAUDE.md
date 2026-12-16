@@ -218,7 +218,7 @@ alcop-web/
 | `formularios-dinamicos.md` | **Cerrado** (+ anexo §11 "Unidad (Lote)", 26-11-2026; §15 versiones y bloqueo por registros, 03-12-2026) | CategoriaFormulario, Formulario (+version, familiaId, vigente), Pregunta, RespuestaFormulario, RespuestaPregunta, FormularioPermiso |
 | `nucleo-compartido.md` | **Cerrado (v0.1)** + anexo Dashboard (11-11-2026) | Obra, UsuarioObra, ObraTitular; Dashboard (`GET /api/nucleo/dashboard`) |
 | `lotes-procedimientos.md` | **Cerrado (v0.1, 12-10-2026)** | TipoLote, Procedimiento (PDF), TipoLoteProcedimiento, ProcedimientoFormulario, ObraLote; cadena Obra→Lotes→Procedimientos→Formularios + derivación de formularios aplicables |
-| `prevencion.md` | **v0.1 (22-10-2026)** — Ola 1 (clasificación Categoría › Subcategoría) + Ola 2 (Visitas de Prevención) cerradas; AnalisisIA pendiente | SubcategoriaFormulario, VisitaPrevencion, HallazgoPrevencion; (pend.) AnalisisIA |
+| `prevencion.md` | **v0.3 (09-12-2026)** — Ola 1 (clasificación Categoría › Subcategoría) + Ola 2 (Visitas de Prevención) cerradas; §11 solución obligatoria de hallazgos (visita `NO_CONFORME` → `FINALIZADA`); AnalisisIA pendiente | SubcategoriaFormulario, VisitaPrevencion, HallazgoPrevencion, SolucionHallazgoPrevencion(+Foto/+FotoData); (pend.) AnalisisIA |
 | `programacion-prevencion.md` | **v0.2 (09-11-2026)** — calendario por obra para Prevención **y Técnica** (ventana inicio/término por formulario técnico); cumplimiento/alertas diferidos | ProgramacionPrevencion (+`area`), FormularioProgramado (+`fechaInicio/fechaTermino`); funciones `PREV_PROGRAMACION`, `TEC_PROGRAMACION` |
 | `registros-prevencion.md` | **v0.1 (27-10-2026)** — Ola 1 (llenado de formularios agendados + fotos en BD + cierre con fecha de revisión) implementada; concreta el motor de respuestas (FD-001) | RespuestaFormulario (estado/fechaRevision/link), RespuestaPregunta (+@@unique), RespuestaPreguntaFoto(+Data); función `PREV_REGISTROS` |
 | `registros-tecnica.md` | **v0.1 (02-11-2026)** — aplicación directa de formularios técnicos (obra + formulario, sin calendario) | RespuestaFormulario directa (`formularioProgramadoId` null); función `TEC_REGISTROS` |
@@ -246,7 +246,7 @@ alcop-web/
 ## 7. Reglas de negocio críticas (de alcop-esquema.html — se refinan al especificar cada módulo)
 
 ### Prevención
-- Sin ciclo de corrección: un hallazgo se ingresa, se reporta y queda como registro — nunca se reabre.
+- **Con solución obligatoria (09-12-2026, supersede "sin ciclo de corrección")**: todo hallazgo de una visita de prevención debe quedar *Solucionado* (observación obligatoria + foto opcional); la visita queda `NO_CONFORME` hasta solucionarlos todos y recién entonces pasa a `FINALIZADA` (ver `Docs/prevencion.md §11`).
 - Cada obra tiene Administrador, Jefe de Terreno y Prevencionista asignados; los tres se notifican automáticamente por correo en cada revisión de su obra.
 
 ### Técnica

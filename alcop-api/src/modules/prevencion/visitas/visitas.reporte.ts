@@ -20,6 +20,12 @@ export interface ReporteData {
     plazoUnidad: PlazoUnidad
     comentario: string
     fotos: Array<{ mimetype: string; data: { datos: Uint8Array } | null }>
+    solucion: {
+      observacion: string
+      creadoEn: Date
+      usuario: { nombre: string }
+      foto: { mimetype: string; data: { datos: Uint8Array } | null } | null
+    } | null
   }>
 }
 
@@ -40,6 +46,23 @@ function plazoTexto(h: ReporteHallazgo): string {
   return `${h.plazoValor} ${unidad}${h.plazoValor === 1 ? '' : 's'}`
 }
 
+function fechaHoraChile(d: Date): string {
+  return new Intl.DateTimeFormat('es-CL', {
+    timeZone: 'America/Santiago',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(d)
+}
+
+const ESTADO_TEXTO: Record<EstadoVisita, string> = {
+  EN_CURSO: 'EN CURSO',
+  NO_CONFORME: 'NO CONFORME',
+  FINALIZADA: 'FINALIZADA',
+}
+
 /** HTML self-contained del reporte de una visita de prevención (Docs/prevencion.md). */
 export function construirHtmlReporte(v: ReporteData): string {
   const horas = v.horaInicio || v.horaTermino ? `${v.horaInicio ?? '—'} a ${v.horaTermino ?? '—'}` : 'No registrada'
@@ -50,6 +73,19 @@ export function construirHtmlReporte(v: ReporteData): string {
     const k = h.categoria.nombre
     if (!porCategoria.has(k)) porCategoria.set(k, [])
     porCategoria.get(k)!.push(h)
+  }
+
+  // Solución (prevencion.md §11). En visitas cerradas sin solución: "Pendiente".
+  const bloqueSolucion = (h: ReporteHallazgo) => {
+    if (!h.solucion) {
+      return v.estado === 'NO_CONFORME' ? '<div class="solucion pendiente"><strong>Pendiente de solución</strong></div>' : ''
+    }
+    const s = h.solucion
+    const foto = s.foto?.data
+      ? `<div class="fotos"><img class="foto" src="data:${s.foto.mimetype};base64,${Buffer.from(s.foto.data.datos).toString('base64')}" /></div>`
+      : ''
+    return `<div class="solucion"><strong>Solucionado</strong> el ${fechaHoraChile(s.creadoEn)} por ${esc(s.usuario.nombre)}
+      <p class="comentario">${esc(s.observacion)}</p>${foto}</div>`
   }
 
   const filaDe = (h: ReporteHallazgo) => {
@@ -65,6 +101,7 @@ export function construirHtmlReporte(v: ReporteData): string {
       </div>
       <p class="comentario">${esc(h.comentario)}</p>
       ${fotos ? `<div class="fotos">${fotos}</div>` : ''}
+      ${bloqueSolucion(h)}
     </div>`
   }
 
@@ -96,11 +133,13 @@ export function construirHtmlReporte(v: ReporteData): string {
   .fotos { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   .foto { width: 150px; height: 110px; object-fit: cover; border-radius: 4px; border: 1px solid #ddd; }
   .resumen { white-space: pre-wrap; border: 1px solid #e3e3e3; border-radius: 6px; padding: 10px; background: #fafafa; }
+  .solucion { margin-top: 8px; padding: 6px 8px; border-left: 3px solid #2e7d32; background: #f1f8f2; }
+  .solucion.pendiente { border-left-color: #c62828; background: #fdf0f0; }
   .badge { display: inline-block; font-size: 10px; font-weight: 700; padding: 2px 8px; border-radius: 10px; background: #eee; }
 </style></head><body>
   ${encabezadoReporte('Prevención')}
   <h1>Reporte de Visita de Prevención</h1>
-  <span class="badge">${v.estado === 'FINALIZADA' ? 'FINALIZADA' : 'EN CURSO'}</span>
+  <span class="badge">${ESTADO_TEXTO[v.estado]}</span>
   <table class="meta">
     <tr><td class="k">Inspector</td><td>${esc(v.usuario.nombre)}</td></tr>
     <tr><td class="k">Obra</td><td>${esc(v.obra.nombre)} · ${esc(v.obra.codigo)}</td></tr>

@@ -15,7 +15,7 @@ import { usePaquete } from '@/lib/offline/paquete'
 import { useRed } from '@/lib/offline/red'
 import { registrosLocales, visitasLocales, type RegistroVista, type VisitaVista } from '@/lib/offline/repo'
 import { sincronizar } from '@/lib/offline/sync'
-import { AREA, type AreaCodigo, type Paginado, type RegistroLista, type VisitaLista } from '@/lib/tipos'
+import { AREA, ESTADO_VISITA, type AreaCodigo, type EstadoVisita, type Paginado, type RegistroLista, type VisitaLista } from '@/lib/tipos'
 import { colors, radius } from '@/lib/theme'
 
 type Seccion = 'visitas' | 'registros'
@@ -69,7 +69,7 @@ interface FilaVisita {
   param: string
   fecha: string
   horaInicio: string | null
-  estado: 'EN_CURSO' | 'FINALIZADA'
+  estado: EstadoVisita
   obra: string
   usuario: string
   hallazgos: number
@@ -175,7 +175,7 @@ function ListaVisitas({ area, puedeCrear }: { area: AreaCodigo; puedeCrear: bool
                 {v.horaInicio ? ` · ${v.horaInicio}` : ''}
               </Text>
               {v.pendiente ? <Insignia texto={v.atencion ? 'Revisar envío' : 'Por enviar'} tono={v.atencion ? 'error' : 'alerta'} /> : null}
-              <Insignia texto={v.estado === 'EN_CURSO' ? 'En curso' : 'Finalizada'} tono={v.estado === 'EN_CURSO' ? 'alerta' : 'ok'} />
+              <Insignia texto={ESTADO_VISITA[v.estado].texto} tono={ESTADO_VISITA[v.estado].tono} />
             </View>
             <Text style={styles.filaTitulo} numberOfLines={2}>
               {v.obra}

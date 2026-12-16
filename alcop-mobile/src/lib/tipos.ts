@@ -20,7 +20,14 @@ export interface Paginado<T> {
 }
 
 // ─── Visitas ──────────────────────────────────────────────────────────────────
-export type EstadoVisita = 'EN_CURSO' | 'FINALIZADA'
+// NO_CONFORME (solo Prevención): finalizada con hallazgos aún sin solución (prevencion.md §11).
+export type EstadoVisita = 'EN_CURSO' | 'NO_CONFORME' | 'FINALIZADA'
+
+export const ESTADO_VISITA: Record<EstadoVisita, { texto: string; tono: 'alerta' | 'error' | 'ok' }> = {
+  EN_CURSO: { texto: 'En curso', tono: 'alerta' },
+  NO_CONFORME: { texto: 'No conforme', tono: 'error' },
+  FINALIZADA: { texto: 'Finalizada', tono: 'ok' },
+}
 
 export interface FotoVisita {
   id: number
@@ -59,6 +66,8 @@ export interface HallazgoPrevencion {
   plazoUnidad: 'DIAS' | 'HORAS'
   comentario: string
   fotos: FotoVisita[]
+  /** Solución registrada en la web (null/ausente = pendiente) — prevencion.md §11. */
+  solucion?: { observacion: string; usuario: { nombre: string }; creadoEn: string } | null
 }
 
 export interface VisitaDetalle<H> extends Omit<VisitaLista, 'hallazgos'> {

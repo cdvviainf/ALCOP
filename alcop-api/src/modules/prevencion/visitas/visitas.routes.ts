@@ -69,6 +69,18 @@ export default async function visitasPrevencionRoutes(app: FastifyInstance) {
     visitasController.quitarHallazgo
   )
 
+  // Solución del hallazgo (visita NO_CONFORME → FINALIZADA al solucionar todos; prevencion.md §11).
+  app.post(
+    '/visitas/:id/hallazgos/:hallazgoId/solucion',
+    { preHandler: [requireAuth, editar], schema: { tags: ['prevencion'], summary: 'Solucionar hallazgo (multipart: observacion + imagen opcional)' } },
+    visitasController.solucionarHallazgo
+  )
+  app.get(
+    '/soluciones/fotos/:fotoId',
+    { preHandler: [requireAuth, leer], schema: { tags: ['prevencion'], summary: 'Descargar la foto de verificación de una solución' } },
+    visitasController.descargarFotoSolucion
+  )
+
   // Fotos (sub-recurso del hallazgo).
   app.post(
     '/hallazgos/:hallazgoId/fotos',

@@ -12,7 +12,7 @@ import { useLocal } from '@/lib/offline/eventos'
 import { hayRed, useRed } from '@/lib/offline/red'
 import { esClaveLocal, guardarVisitaServidor, leerVisita, type Hallazgo, type HallazgoVista } from '@/lib/offline/repo'
 import { sincronizar } from '@/lib/offline/sync'
-import { AREA, esArea, type HallazgoPrevencion, type HallazgoTecnico, type VisitaDetalle } from '@/lib/tipos'
+import { AREA, ESTADO_VISITA, esArea, type HallazgoPrevencion, type HallazgoTecnico, type VisitaDetalle } from '@/lib/tipos'
 import { colors } from '@/lib/theme'
 
 /**
@@ -116,7 +116,7 @@ export default function VisitaDetallePantalla() {
             <Text style={[ui.titulo, { flex: 1 }]} numberOfLines={2}>
               {v.obra.nombre}
             </Text>
-            <Insignia texto={v.estado === 'EN_CURSO' ? 'En curso' : 'Finalizada'} tono={v.estado === 'EN_CURSO' ? 'alerta' : 'ok'} />
+            <Insignia texto={ESTADO_VISITA[v.estado].texto} tono={ESTADO_VISITA[v.estado].tono} />
           </View>
           <Text style={ui.sub}>
             {fechaCl(v.fecha)}
@@ -199,6 +199,11 @@ function CabeceraPrevencion({ h }: { h: HallazgoPrevencion }) {
       <Text style={ui.sub}>
         {h.categoria.nombre} · Plazo {h.plazoValor} {h.plazoUnidad === 'DIAS' ? 'días' : 'horas'}
       </Text>
+      {h.solucion ? (
+        <Text style={ui.sub}>
+          ✓ Solucionado por {h.solucion.usuario.nombre}: {h.solucion.observacion}
+        </Text>
+      ) : null}
     </View>
   )
 }

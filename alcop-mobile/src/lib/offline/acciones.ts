@@ -91,7 +91,8 @@ export async function finalizarVisita(v: VisitaVista, resumenFinal: string | nul
     !v.horaTermino && v.fecha.slice(0, 10) === hoyIso() && (!v.horaInicio || v.horaInicio <= hora) ? hora : null
   await actualizarOverlayVisita(v.clave, (o) => ({
     ...o,
-    estado: 'FINALIZADA',
+    // Prevención: todo hallazgo debe solucionarse (en la web) → queda No conforme (prevencion.md §11).
+    estado: v.area === 'PREVENCION' ? 'NO_CONFORME' : 'FINALIZADA',
     resumenFinal,
     ...(horaTermino ? { horaTermino } : {}),
   }))

@@ -12,6 +12,15 @@ export interface FotoDTO {
   url: string
 }
 
+export interface SolucionDTO {
+  id: number
+  observacion: string
+  usuario: { id: string; nombre: string }
+  creadoEn: string
+  /** Ruta de descarga de la foto de verificación (null si no tiene). */
+  fotoUrl: string | null
+}
+
 export interface HallazgoDTO {
   id: number
   categoria: { id: number; nombre: string }
@@ -22,6 +31,8 @@ export interface HallazgoDTO {
   comentario: string
   orden: number
   fotos: FotoDTO[]
+  /** Solución registrada (null = pendiente). Con ella el hallazgo queda Solucionado. */
+  solucion: SolucionDTO | null
   /** Modo sin conexión: origen, hora de captura en el teléfono y llegada al servidor. */
   origen: OrigenRegistro
   capturadoEn: string | null
@@ -37,6 +48,8 @@ export interface VisitaDTO {
   horaTermino: string | null
   estado: EstadoVisita
   hallazgos: number
+  /** Hallazgos aún sin solución (relevante en NO_CONFORME). */
+  pendientes: number
   /** Llegada al servidor (= sincronización si vino de la app sin conexión). */
   creadoEn: string
   /** Hora de captura en el teléfono (null si se creó en línea). */
@@ -44,7 +57,7 @@ export interface VisitaDTO {
   origen: OrigenRegistro
 }
 
-export interface VisitaDetalleDTO extends Omit<VisitaDTO, 'hallazgos'> {
+export interface VisitaDetalleDTO extends Omit<VisitaDTO, 'hallazgos' | 'pendientes'> {
   resumenFinal: string | null
   hallazgos: HallazgoDTO[]
 }
