@@ -29,8 +29,9 @@ la red `coolify`: la API llega a la BD y a Redis por el hostname interno (= UUID
 
 ## 2. Deploy
 
-- **Auto-deploy desde `main`**: un push a `main` despliega PRD (watch paths: `alcop-api/**` → API, `alcop-web/**` → web).
-  Un push a `main` = producción. Verificado 15-12-2026 (`3f66ca9`).
+- **Deploy MANUAL**: en Coolify, `alcop-api` y `alcop-web` tienen *Auto Deploy* **desactivado** (verificado 16-12-2026 en
+  la BD de Coolify: ningún deploy vino por webhook). Un push a `main` **no** despliega: hay que presionar **Deploy** en
+  cada recurso. Si se activa Auto Deploy, los watch paths (`alcop-api/**`, `alcop-web/**`) evitan rebuilds cruzados.
 - Al arrancar, la API corre `prisma migrate deploy` (aplica migraciones pendientes) y omite el seed
   (`SEED_ON_START=false`). Logs esperados: `All migrations have been successfully applied` + `Seed omitido`.
 - Cambiar `NEXT_PUBLIC_*` exige **rebuild** del web (se embeben en el bundle) y nuevo build EAS de la app.
