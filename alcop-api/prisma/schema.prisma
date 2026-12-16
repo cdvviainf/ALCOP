@@ -988,3 +988,52 @@ model OperacionCliente {
   contexto  Json? // p. ej. foto borrada: { obraId, hallazgoId } o { obraId, respuestaFormularioId, formularioProgramadoId, preguntaId }
   creadoEn  DateTime @default(now())
 }
+
+// ─── Proveedores de IA (Docs/ia-proveedores.md) ─────────────────────────────
+// Maestro de configuraciones de IA (proveedor + modelo + credencial cifrada) y qué
+// configuración atiende cada uso del sistema. Solo administradores.
+enum TipoProveedorIA {
+  MOCK
+  GEMINI
+  OPENAI
+  ANTHROPIC
+}
+
+enum UsoIA {
+  ASISTENTE_VISITAS
+}
+
+model ProveedorIA {
+  id              Int               @id @default(autoincrement())
+  nombre          String
+  proveedor       TipoProveedorIA
+  modelo          String
+  // AES-256-GCM con IA_SECRET_KEY (shared/ai/cifrado.ts). Nunca sale por la API.
+  apiKeyCifrada   String?
+  apiKeyFinal     String?
+  baseUrl         String?
+  temperatura     Decimal?          @db.Decimal(3, 2)
+  maxTokens       Int?
+  activo          Boolean           @default(true)
+  notas           String?
+  ultimaPruebaEn  DateTime?
+  ultimaPruebaOk  Boolean?
+  ultimaPruebaMsg String?
+  asignaciones    AsignacionUsoIA[]
+  creadoEn        DateTime          @default(now())
+  creadoPor       String?
+  actualizadoEn   DateTime?         @updatedAt
+  actualizadoPor  String?
+  eliminadoEn     DateTime?
+  eliminadoPor    String?
+}
+
+model AsignacionUsoIA {
+  uso            UsoIA       @id
+  proveedorIAId  Int
+  proveedorIA    ProveedorIA @relation(fields: [proveedorIAId], references: [id])
+  actualizadoEn  DateTime    @updatedAt
+  actualizadoPor String?
+
+  @@index([proveedorIAId])
+}

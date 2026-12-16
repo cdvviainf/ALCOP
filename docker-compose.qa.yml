@@ -87,8 +87,7 @@ services:
       CORS_ORIGIN: ${WEB_PUBLIC_URL}
       EMAIL_FROM: ${EMAIL_FROM:-noreply@alcop.cl}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
-      AI_PROVIDER: ${AI_PROVIDER:-mock}
-      AI_API_KEY: ${AI_API_KEY:-}
+      IA_SECRET_KEY: ${IA_SECRET_KEY:-}
       # Admin sembrado por el CMD del Dockerfile. Sin SEED_ADMIN_PASSWORD el seed
       # NO crea/rota el admin. Cambiar la var + redeploy rota la contraseña.
       SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-admin@alcop.cl}

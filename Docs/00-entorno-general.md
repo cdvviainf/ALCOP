@@ -37,7 +37,7 @@ Documentar las convenciones transversales del sistema (autorización, visibilida
 - [x] Listado de mantenedores requeridos (`00-mantenedores-requeridos.md`, cerrado 04-10-2026).
 - [ ] Modelo de Obra y su relación con Núcleo (spec `nucleo-compartido.md`)
 - [ ] Definir si las notificaciones automáticas (sección 06/07) van por BullMQ + Resend o por otro proveedor de email que ya use ALCOP
-- [ ] Definir proveedor de IA real (hoy: `AI_PROVIDER=mock`) y costo asociado (ver alcop-esquema.html §11: $60.000–$400.000 CLP/año según uso)
+- [ ] Definir proveedor de IA real (se configura desde la web, `ia-proveedores.md`) y costo asociado (ver alcop-esquema.html §11: $60.000–$400.000 CLP/año según uso)
 - [ ] Definir proveedor/ubicación de hosting (ver alcop-esquema.html §11: $150.000–$450.000 CLP/año según usuarios/proveedor)
 - [x] Confirmar nivelTecnica de "Jefe Prevencionista" — **SIN_ACCESO**, confirmado 04-10-2026 (ver `usuarios-perfiles.md` §6).
 - [x] Confirmar si `FormularioPermiso` necesita negar acceso explícito o solo ampliarlo — **solo ampliar**, confirmado 04-10-2026 (ver `formularios-dinamicos.md` §10).

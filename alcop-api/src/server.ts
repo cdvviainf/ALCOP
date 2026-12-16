@@ -108,6 +108,7 @@ await app.register(import('./modules/nucleo/procedimientos/procedimientos.routes
   prefix: '/api/nucleo',
 })
 await app.register(import('./modules/nucleo/configuracion/configuracion.routes.js'), { prefix: '/api/nucleo' })
+await app.register(import('./modules/nucleo/ia/ia.routes.js'), { prefix: '/api/nucleo' })
 await app.register(import('./modules/prevencion/visitas/visitas.routes.js'), { prefix: '/api/prevencion' })
 await app.register(import('./modules/prevencion/niveles-riesgo/niveles-riesgo.routes.js'), {
   prefix: '/api/prevencion',

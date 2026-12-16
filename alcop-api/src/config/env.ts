@@ -10,8 +10,13 @@ const envSchema = z.object({
   BETTER_AUTH_URL: z.string().url(),
   RESEND_API_KEY: z.string().optional(),
   EMAIL_FROM: z.string().email().default('noreply@alcop.cl'),
-  AI_PROVIDER: z.enum(['mock', 'gemini']).default('mock'),
-  AI_API_KEY: z.string().optional(),
+  // Clave de cifrado de las API keys de IA (Docs/ia-proveedores.md §4): 32 bytes en
+  // base64 (`openssl rand -base64 32`). Opcional: sin ella no se pueden guardar ni usar
+  // keys (el proveedor se elige desde la web; AI_PROVIDER quedó obsoleta).
+  IA_SECRET_KEY: z
+    .string()
+    .refine((v) => Buffer.from(v, 'base64').length === 32, 'IA_SECRET_KEY debe ser 32 bytes en base64')
+    .optional(),
   CORS_ORIGIN: z.string().default('http://localhost:3010'),
   // Seed del administrador (src/scripts/seed.ts). SIN default: si no se define,
   // el seed NO crea/rotа el admin (evita credenciales por defecto en el repo).

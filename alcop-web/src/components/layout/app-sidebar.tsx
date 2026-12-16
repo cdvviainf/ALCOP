@@ -31,6 +31,7 @@ import {
   Menu,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Users,
   Wrench,
 } from 'lucide-react'
@@ -160,6 +161,7 @@ const NAV: Seccion[] = [
         icon: Settings,
         children: [
           { title: 'Calidad de imagen', href: '/configuracion/calidad-imagen', icon: ImageIcon, requiere: 'admin' },
+          { title: 'Proveedores de IA', href: '/configuracion/proveedores-ia', icon: Sparkles, requiere: 'admin' },
         ],
       },
     ],

@@ -40,9 +40,10 @@ Convenciones conservadas: tablas server-side (search/filter/paginación) con Tan
 
 ### Decisión canónica — Análisis IA
 
-- Adaptador genérico de IA (mismo patrón que el adaptador DTE de FAS): `src/modules/ai/analisis-ia.adapter.ts`, configurado por variable de entorno (`AI_PROVIDER=gemini|mock`).
+- Adaptador genérico de IA (mismo patrón que el adaptador DTE de FAS): `src/shared/ai/analisis-ia.adapter.ts` con adaptadores por HTTP para Gemini, OpenAI, Anthropic y Mock.
+- **(16-12-2026, supersede `AI_PROVIDER`)** El proveedor ya **no** se elige por variable de entorno: hay un **maestro de Proveedores de IA** (`ProveedorIA`, API key cifrada AES-256-GCM con `IA_SECRET_KEY`) y una **asignación por uso** (`AsignacionUsoIA`, hoy `ASISTENTE_VISITAS`) que el admin cambia desde la web (Configuración › Proveedores de IA). Los módulos consumidores piden `iaService.adaptadorParaUso(uso)`. Spec: `Docs/ia-proveedores.md`.
 - El flujo es igual en Prevención y Técnica: fotos → adaptador IA → informe en el formato fijo (Obra, Inspector, Fecha y hora, Ubicación, Imágenes, Observaciones) → editable por el usuario antes de guardar como reporte definitivo.
-- En desarrollo, usar `AI_PROVIDER=mock` (respuestas dummy) hasta tener la cuenta/API key de Gemini de ALCOP.
+- En desarrollo, crear una configuración `MOCK` (respuestas simuladas, sin costo) y asignarla al uso.
 
 ### Decisión canónica — Etapa 2 (App móvil) ACTIVA (12-11-2026)
 
@@ -227,6 +228,7 @@ alcop-web/
 | `alertas.md` | Pendiente de spec | Notificación por obra (Administrador, Jefe de Terreno, Prevencionista) |
 | `app-movil.md` | **v0.1 (12-11-2026)** — Etapa 2 activa; pantallas de terreno (27-11) y push (29-11) implementadas | DispositivoPush (push, cola BullMQ `push` + recordatorio diario); pantallas de terreno sobre la API existente |
 | `app-movil-offline.md` | **v0.2 (03-12-2026)** — modo sin conexión aprobado (cambio de alcance; cobro por definir); Ola 1 API implementada | Local: SQLite (trabajo abierto + cola + fotos). API: `clienteId` idempotente, `capturadoEn`, parche de respuestas, `GET /api/movil/paquete` |
+| `ia-proveedores.md` | **v0.1 borrador (16-12-2026)** — maestro de configuraciones de IA (varios proveedores) + proveedor activo por uso; implementado | ProveedorIA, AsignacionUsoIA; enums TipoProveedorIA, UsoIA |
 | `objetados-y-lotes.md` | **v0.1 (03-12-2026)** — registro técnico Objetado (cerrado con No cumple), corrección a Cumple con traza; Dashboard con objetados, gráfico mensual solo de registros y detalle por lote | CorreccionRespuesta, CorreccionFoto(+Data); `GET /dashboard/registros-mensuales`, `GET /dashboard/obras/:id/lotes` |
 
 > Cada spec sigue el formato canónico de 10 secciones usado en FAS: Propósito, Actores, Glosario, Modelo de Datos, Flujos, Reglas, Validaciones, Estados, Integraciones, Pendientes.
@@ -287,9 +289,9 @@ RESEND_API_KEY=re_xxxx
 EMAIL_FROM=noreply@alcop.cl
 
 # Análisis IA
-AI_PROVIDER=mock
-# AI_PROVIDER=gemini
-# AI_API_KEY=xxxx
+# Clave de cifrado de las API keys de IA guardadas en BD (32 bytes base64: openssl rand -base64 32).
+# El proveedor se elige desde la web (Docs/ia-proveedores.md).
+IA_SECRET_KEY=
 
 # CORS
 CORS_ORIGIN=http://localhost:3010
@@ -333,7 +335,7 @@ Ver `docker-compose.yml` en la raíz del proyecto (PostgreSQL 17, Redis 7, pgAdm
 - Proyecto puede iniciar en octubre 2026 (fecha de inicio real de Fase 2 aún a definir con ALCOP).
 - Stack técnico alineado al de FAS (Node/Fastify/Prisma/PostgreSQL + Next.js/shadcn) para reutilizar convenciones, tooling y agentes de desarrollo ya rodados en VIAIN.
 - Costos de hosting/VPS y de API de IA corren por cuenta de ALCOP, fuera de la propuesta (sección 11 de alcop-esquema.html) — igual que las suscripciones Google Play / Apple Developer para la Etapa 2.
-- Proveedor de IA aún no elegido — se parte con `AI_PROVIDER=mock` y adaptador genérico, igual que el patrón de adaptador DTE de FAS.
+- Proveedor de IA: se administra desde la web (maestro de Proveedores de IA, 16-12-2026); se pueden tener varios (Gemini/OpenAI/Anthropic/Mock) y activar uno por uso. Ver `Docs/ia-proveedores.md`.
 - **Modelo de accesos GRANULAR (07-10-2026, v2):** `Perfil` tiene un nivel (SIN_ACCESO/LECTURA/TOTAL) por **Función** dentro de cada Área (toggle Sí/No por área) + la función transversal **Obras**; `Usuario.esAdmin` = acceso total (bypassa el perfil). Reemplaza el modelo previo de "un nivel por Área" (`nivelPrevencion`/`nivelTecnica`), que queda obsoleto. Tablas: `Funcion`, `PerfilPermiso`. Guards: `requirePermiso(funcion, nivel)` y `requireAdmin` (esAdmin).
 - Formularios 100% dinámicos desde la Etapa 1 (no hay formularios hardcodeados en código): tipos de respuesta Checkbox, Selección múltiple, Número, Texto, Texto largo; foto por pregunta (habilitable y, si se habilita, marcable como obligatoria — `permiteFoto`/`fotoObligatoria`, 13-10-2026); permisos de ver/editar por usuario además del nivel de área.
 - Definición técnica de la Etapa 2 (App móvil) puesta en stand by el 04-10-2026; **reactivada el 12-11-2026** (ver decisión canónica y `Docs/app-movil.md`).
