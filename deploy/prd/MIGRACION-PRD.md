@@ -1,112 +1,107 @@
-# Migración ALCOP: QA (Namecheap/Coolify) → PRD (VPS cliente, Namecheap/Coolify)
+# ALCOP PRD — estado, operación y recuperación
 
-Mismo patrón que los otros proyectos VIAIN: **recursos separados en Coolify** (no un Compose único).
+> Actualizado 15-12-2026. PRD **en marcha** en el VPS del cliente (Namecheap, `server1.alcop.cl`, 153.79.251.113,
+> 4 vCPU / 6 GB RAM / 118 GB) con Coolify 4.x. QA (203.161.62.165, `docker-compose.qa.yml`) queda solo como respaldo.
 
-| Recurso Coolify | Tipo | Origen | Puerto | Dominio |
-|---|---|---|---|---|
-| `alcop-prd-db` | Database → PostgreSQL 17 | imagen `postgres:17-alpine` | 5432 (interno) | — |
-| `alcop-prd-redis` | Database → Redis 7 | imagen `redis:7-alpine` | 6379 (interno) | — |
-| `alcop-prd-api` | Application → Dockerfile | repo, base dir `/alcop-api` | 3001 | `api.alcop.cl` |
-| `alcop-prd-web` | Application → Dockerfile | repo, base dir `/alcop-web` | 3000 | `app.alcop.cl` |
+## 1. Qué corre y dónde vive su configuración
 
-Los 4 en el **mismo Project/Environment y mismo Destination** (red `coolify`): la API llega a la BD y a Redis por
-el hostname interno (UUID del recurso) que muestra Coolify en "Postgres/Redis URL (internal)".
+Patrón VIAIN: **recursos separados en Coolify** (no un Compose único). Proyecto `ALCOP`, ambiente `production`, todos en
+la red `coolify`: la API llega a la BD y a Redis por el hostname interno (= UUID del recurso).
 
-**Datos:** todo vive en Postgres (fotos y PDF en `bytea`). No hay volúmenes de archivos → migrar = `pg_dump`/`pg_restore`.
-Redis es cola/caché: no se migra. `docker-compose.qa.yml` se queda solo para QA.
+| Recurso Coolify | Tipo | Imagen / origen | Puerto | Dominio | UUID |
+|---|---|---|---|---|---|
+| `alcop_postgres` | Database → PostgreSQL | `postgres:18-alpine` | 5432 interno · **5434 público** | — | `wyplgkqrkwtemjwbcd78cwba` |
+| `alcop_redis` | Database → Redis | `redis:8` | 6379 interno | — | `asfvuii7zhcfxkc8iu1veeds` |
+| `alcop-api` | Application → Dockerfile | repo `cdvviainf/ALCOP` `main`, base dir `/alcop-api` | 3001 | `https://api.alcop.cl` | `usykqvai8cgglyzfh77vducx` |
+| `alcop-web` | Application → Dockerfile | mismo repo, base dir `/alcop-web` | 3000 | `https://app.alcop.cl` | `drziztqiuvuusbfzdl2catry` |
 
----
+**Dónde está cada cosa:**
 
-## 0. Pre-requisitos
-- [ ] Acceso SSH root al VPS PRD con llave.
-- [ ] VPS mínimo **2 vCPU / 4 GB RAM / 40 GB** (Coolify + build de Next + Chromium de la API).
-- [x] DNS A `app.alcop.cl` → 153.79.251.113
-- [ ] **Falta DNS A `api.alcop.cl` → 153.79.251.113** (sin esto Let's Encrypt no emite el cert de la API). Opcional `coolify.alcop.cl`.
-- [ ] Repo `cdvviainf/ALCOP` accesible desde el Coolify nuevo (GitHub App).
-- [x] Decidido: PRD **lleva los datos de QA**, **sin seed** (`SEED_ON_START=false`).
+| Qué | Dónde | Cómo se cambia |
+|---|---|---|
+| Env vars, dominios, puertos, watch paths, límites | UI de Coolify (persistido en `coolify-db`) | UI → Redeploy. Nombres de variables: `.env.prd.example` |
+| Cómo se construye cada imagen | `alcop-api/Dockerfile`, `alcop-web/Dockerfile` (repo) | push a `main` |
+| Compose generado por Coolify | VPS `/data/coolify/applications/<uuid>/` y `/data/coolify/databases/<uuid>/` | **No editar a mano** — Coolify lo reescribe en cada deploy |
+| Datos | volúmenes `postgres-data-wyplgkqrkwtemjwbcd78cwba`, `redis-data-asfvuii7zhcfxkc8iu1veeds` | — |
+| Backups | VPS `/root/backups/alcop/` (§4) | — |
 
-## 1. Bootstrap del VPS
-```bash
-scp deploy/prd/01-bootstrap-vps.sh root@153.79.251.113:/root/
-ssh root@153.79.251.113 'bash /root/01-bootstrap-vps.sh'
-```
-Entrar de inmediato a `http://153.79.251.113:8000` y crear la cuenta admin de Coolify.
+`docker-compose.qa.yml` es solo QA; `docker-compose.yml` es solo desarrollo local. **Ninguno se usa en PRD.**
 
-## 2. Configurar Coolify
-- [ ] Instance domain `https://coolify.alcop.cl` → luego `ufw delete allow 8000/tcp`.
-- [ ] Sources → GitHub App con acceso a `cdvviainf/ALCOP`.
-- [ ] Storage S3 (para backups fuera del VPS) — Settings → S3 Storages.
-- [ ] New Project `ALCOP` → environment `production`.
+## 2. Deploy
 
-## 3. Crear los recursos (en este orden)
+- **Auto-deploy desde `main`**: un push a `main` despliega PRD (watch paths: `alcop-api/**` → API, `alcop-web/**` → web).
+  Un push a `main` = producción. Verificado 15-12-2026 (`3f66ca9`).
+- Al arrancar, la API corre `prisma migrate deploy` (aplica migraciones pendientes) y omite el seed
+  (`SEED_ON_START=false`). Logs esperados: `All migrations have been successfully applied` + `Seed omitido`.
+- Cambiar `NEXT_PUBLIC_*` exige **rebuild** del web (se embeben en el bundle) y nuevo build EAS de la app.
+- Verificación post-deploy: `API=https://api.alcop.cl WEB=https://app.alcop.cl bash deploy/prd/04-smoke-test.sh`.
+- Antes de un cambio de esquema delicado: dump manual (§4).
 
-### 3.1 `alcop-prd-db`
-- New → Database → **PostgreSQL** → imagen `postgres:17-alpine`.
-- Username `alcop_prd` · Initial database `alcop_prd` · Password generada.
-- Public: **NO**. Start.
-- **Scheduled Backups**: diario 03:30, retención 14 local + S3. (Reemplaza el cron manual.)
+## 3. Datos
 
-### 3.2 `alcop-prd-redis`
-- New → Database → **Redis** → `redis:7-alpine`. Public: NO. Start.
+- Todo vive en Postgres (fotos y PDF en `bytea`); no hay volúmenes de archivos. Redis es cola/caché, no se respalda.
+- 27-11-2026: restore de los datos de QA. **15-12-2026: arranque "desde 0"** con `05-reset-transaccional.sql`
+  (se borró lo transaccional del desarrollo; quedan los maestros y los 136 registros importados de MS Forms).
+  Backups previos al reset: `alcop_wyplgkqrkwtemjwbcd78cwba_20261215-212317.dump` (VPS y Mac de Christian).
+- Seed: nunca reactivar el seed completo en PRD (pisa catálogos y recrea obras demo). Datos nuevos → script puntual
+  idempotente que solo cree lo faltante.
 
-### 3.3 `alcop-prd-api`
-- New → Application → repo `cdvviainf/ALCOP`, rama `main`, **Build pack: Dockerfile**.
-- Base directory `/alcop-api` · Dockerfile `/Dockerfile` · Ports exposes `3001`.
-- Domain `https://api.alcop.cl`.
-- **Watch paths**: `alcop-api/**` (para que un cambio en web no rebuildee la API).
-- Healthcheck: path `/health`, port `3001` (la imagen alpine trae `wget`).
-- Env vars: bloque `alcop-prd-api` de `.env.prd.example`. `DATABASE_URL`/`REDIS_URL` = URLs internas de 3.1/3.2.
-- Recursos (Advanced): limit memory ~1.5 GB (Chromium).
-- **No desplegar todavía**: primero el restore (§5). Si arranca sobre BD vacía, `migrate deploy` crea el esquema vacío y el restore lo pisa igual, pero mejor evitarlo.
+## 4. Backups
 
-### 3.4 `alcop-prd-web`
-- New → Application → mismo repo, **Dockerfile**, base dir `/alcop-web`, Dockerfile `/Dockerfile`, port `3000`.
-- Domain `https://app.alcop.cl` · Watch paths `alcop-web/**` · Healthcheck `/login` puerto 3000.
-- Env vars: `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_APP_URL` marcadas como **Build Variable**.
+- **Diario 03:30 (America/Santiago)** por cron de root: `/root/alcop-backup-cron.sh` (versionado en
+  `deploy/prd/alcop-backup-cron.sh`) → `02-backup-db.sh` → `/root/backups/alcop/alcop_<uuid>_<fecha>.dump` + `.sha256`.
+  Retención 14 días. Log: `/root/backups/alcop/cron.log`. Revisar: `tail /root/backups/alcop/cron.log`.
+- Dump manual: `ssh root@153.79.251.113 'bash /root/02-backup-db.sh wyplgkqrkwtemjwbcd78cwba'`.
+- Verificar que un dump sirve: `docker exec -i wyplgkqrkwtemjwbcd78cwba pg_restore --list < <archivo>.dump | head`.
+- **Pendiente — copia fuera del VPS (stand by 15-12-2026):** OneDrive con la cuenta de servicio `analitica@alcop.cl`
+  vía `rclone` (ya instalado en el VPS). Bloqueado: el tenant M365 de ALCOP exige **consentimiento de administrador**
+  para la app rclone. Al destrabarse: `rclone config` en un Mac (remote `onedrive`) → copiar `rclone.conf` al VPS →
+  activar las líneas TODO de `alcop-backup-cron.sh` (carpeta `ALCOP-Backups-PRD`, retención 30 días) → probar restore.
+- Coolify Scheduled Backups **no** está activo (se usa el cron). No mezclar ambos.
 
-## 4. Primer deploy
-- [ ] Deploy API **después del restore** (§5) → logs: `No pending migrations` + `Seed omitido (SEED_ON_START=false)` + server arriba.
-- [ ] Deploy WEB.
-- [ ] `API=https://api.alcop.cl WEB=https://app.alcop.cl bash deploy/prd/04-smoke-test.sh`
+## 5. Recuperación si se pierde el VPS
 
-## 5. Datos
-### Migración de datos desde QA
-Ventana: congelar uso de QA → dump → restore.
-```bash
-# QA (compose): contenedor alcop_qa_postgres
-scp deploy/prd/02-backup-db.sh root@203.161.62.165:/root/
-ssh root@203.161.62.165 'bash /root/02-backup-db.sh alcop_qa_postgres'
-scp 'root@203.161.62.165:/root/backups/alcop/alcop_alcop_qa_postgres_*' .
-# PRD
-scp alcop_alcop_qa_postgres_* deploy/prd/03-restore-db.sh root@153.79.251.113:/root/
-# Coolify: alcop-prd-api en STOP (db arriba)
-ssh -t root@153.79.251.113 'bash /root/03-restore-db.sh <UUID-DB> /root/alcop_alcop_qa_postgres_XXXX.dump'
-# Coolify: Deploy alcop-prd-api
-```
-- [ ] Validar conteos (los imprime el script) y login con un usuario real.
-- [ ] Sin seed: usuarios y claves (incluido el admin) quedan **idénticos a QA**. Rotar la clave del admin desde la app si se quiere.
+Lo que **sí** está fuera del VPS: el código (GitHub), este runbook, `.env.prd.example` (nombres, sin valores), la app
+(EAS). Lo que **no** (hasta activar §4 offsite): los backups y los secretos de Coolify. Pasos:
 
-## 6. Backups y acceso a la BD
-- [ ] Scheduled Backups del recurso db con destino S3 activo (§3.1). **Probar un restore real** una vez.
-- Dump manual puntual: `bash 02-backup-db.sh <UUID-DB>`.
-- Acceso pgAdmin/BI: por defecto la BD **no** es pública. Opciones (decidir):
-  1. Túnel SSH a la IP del contenedor: `docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' <UUID-DB>`
-     → `ssh -N -L 5434:<IP-contenedor>:5432 deploy@153.79.251.113` (la IP puede cambiar al recrear el contenedor).
-  2. Toggle "Make it publicly available" con puerto propio + usuario **solo lectura** (patrón FAS/Excel). Si se hace,
-     restringir con `ufw` por IP de origen no sirve (Docker la salta): usar `DOCKER-USER` en iptables o aceptar el riesgo.
+1. VPS nuevo (≥ 2 vCPU / 4 GB / 40 GB) → `scp deploy/prd/01-bootstrap-vps.sh root@<IP>:/root/ && ssh root@<IP> 'bash /root/01-bootstrap-vps.sh'`
+   → crear admin de Coolify en `http://<IP>:8000`.
+2. Coolify: Sources → GitHub App con acceso a `cdvviainf/ALCOP`; New Project `ALCOP` → env `production`.
+3. Recrear los 4 recursos de §1 con la misma configuración (imágenes, base dirs, puertos, dominios, watch paths).
+   Los UUID serán nuevos: actualizar `DATABASE_URL`/`REDIS_URL` con las "URL (internal)" de los recursos nuevos, el
+   nombre del contenedor en `alcop-backup-cron.sh` y la tabla de §1.
+4. Env vars de `alcop-api` y `alcop-web` según `.env.prd.example`. `BETTER_AUTH_SECRET`: si se perdió, generar uno
+   nuevo (solo invalida sesiones; las contraseñas no dependen de él). `SEED_ON_START=false`.
+5. Restaurar datos (API detenida, db arriba):
+   `scp <backup>.dump deploy/prd/03-restore-db.sh root@<IP>:/root/ && ssh -t root@<IP> 'bash /root/03-restore-db.sh <UUID-DB> /root/<backup>.dump'`.
+6. DNS A de `app.alcop.cl` y `api.alcop.cl` → IP nueva (Let's Encrypt emite solo). Deploy API → Deploy web → smoke test (§2).
+7. Reinstalar el cron de backups (§4).
+8. App móvil: no requiere rebuild si los dominios se mantienen.
+
+## 6. Seguridad y pendientes de infraestructura
+
+- [ ] **Postgres público en 5434** (toggle "Make it publicly available" del recurso). Decidir: apagarlo (acceso por
+  túnel SSH: `docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' wyplgkqrkwtemjwbcd78cwba`
+  → `ssh -N -L 5434:<IP-contenedor>:5432 root@153.79.251.113`) o mantenerlo con un usuario **solo lectura** para BI.
+- [ ] **Panel Coolify en `http://153.79.251.113:8000`** sin dominio ni TLS → DNS `coolify.alcop.cl`, Instance domain
+  en Settings, luego `ufw delete allow 8000/tcp`.
+- [ ] Healthchecks de `alcop-api` (`/health`, 3001) y `alcop-web` (`/login`, 3000) **desactivados** en Coolify → activarlos.
+- [ ] Sin límite de memoria en `alcop-api` → ~1.5 GB (Chromium del PDF).
+- [ ] Backup offsite (§4).
 
 ## 7. App móvil
-- [x] `alcop-mobile/eas.json` (29-11-2026): perfil `preview` (APK interno, `cl.alcop.terreno`) y `production` (AAB Play Store) apuntan a `https://api.alcop.cl/api`; el APK contra QA quedó en el perfil `qa` (`cl.alcop.terreno.qa`).
-- [x] Keystore Android de `cl.alcop.terreno` generado y guardado en EAS (lo usan `preview` y `production`).
+- [x] `alcop-mobile/eas.json`: perfiles `preview` (APK interno, `cl.alcop.terreno`) y `production` (AAB) apuntan a
+  `https://api.alcop.cl/api`; el APK de QA es el perfil `qa` (`cl.alcop.terreno.qa`). Keystore Android en EAS.
 - [ ] Push Android: Firebase con `cl.alcop.terreno` → `GOOGLE_SERVICES_JSON` en EAS + clave FCM V1 (`eas credentials`).
-- [ ] `eas build --profile production` (cuando esté la cuenta de Google Play de ALCOP). iOS espera la cuenta Apple Developer.
+- [ ] `eas build --profile production` cuando esté la cuenta de Google Play de ALCOP. iOS espera Apple Developer.
 
-## 8. Cierre
-- [ ] Smoke test verde · login web y móvil · registro con foto · PDF generado.
-- [ ] Comunicar URL nueva. QA vivo 1–2 semanas de respaldo, luego apagar o resetear como QA real.
+## 8. Scripts (`deploy/prd/`)
 
----
-## Seed
-`alcop-api/Dockerfile` corre el seed solo si `SEED_ON_START` != `false` (default `true` → QA/dev sin cambios).
-PRD usa `SEED_ON_START=false`. Si a futuro se requiere sembrar datos nuevos en PRD, hacerlo con un script
-puntual idempotente que solo cree lo faltante — no reactivando el seed completo (pisa catálogos y recrea obras demo).
+| Script | Uso |
+|---|---|
+| `01-bootstrap-vps.sh` | Preparar un VPS nuevo (Docker, Coolify, ufw) |
+| `02-backup-db.sh <contenedor>` | Dump custom + sha256 en `/root/backups/alcop` |
+| `03-restore-db.sh <UUID-DB> <dump>` | Restaurar un dump (con la API detenida) |
+| `04-smoke-test.sh` | Health, login, CORS y vencimiento TLS |
+| `05-reset-transaccional.sql` | Reset "desde 0" (ya aplicado 15-12-2026; `-v modo=prueba` hace ROLLBACK) |
+| `alcop-backup-cron.sh` | Backup diario (cron del VPS) |
