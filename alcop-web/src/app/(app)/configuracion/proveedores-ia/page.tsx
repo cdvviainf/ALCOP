@@ -44,6 +44,18 @@ interface ProveedorIA {
   activo: boolean
   notas: string | null
   ultimaPrueba: { en: string; ok: boolean; mensaje: string | null } | null
+  precioEntradaUsd: number | null
+  precioSalidaUsd: number | null
+  presupuestoMensualUsd: number | null
+  alertaPorcentaje: number
+  consumoMes: {
+    costoUsd: number
+    llamadas: number
+    tokensEntrada: number
+    tokensSalida: number
+    porcentaje: number | null
+    estado: 'SIN_PRESUPUESTO' | 'OK' | 'ALERTA' | 'AGOTADO'
+  }
   usos: Uso[]
 }
 
@@ -61,24 +73,39 @@ interface ResultadoPrueba {
   respuesta: string | null
 }
 
-const PROVEEDORES: Record<TipoProveedor, { label: string; modelos: string[]; ayuda: string }> = {
+const PROVEEDORES: Record<TipoProveedor, { label: string; modelos: string[]; ayuda: string; precios?: string }> = {
   GEMINI: {
     label: 'Google Gemini',
     modelos: ['gemini-2.5-flash', 'gemini-2.5-pro'],
     ayuda: 'API key desde Google AI Studio (aistudio.google.com).',
+    precios: 'https://ai.google.dev/gemini-api/docs/pricing',
   },
   OPENAI: {
     label: 'OpenAI',
     modelos: ['gpt-4o', 'gpt-4o-mini', 'gpt-4.1'],
     ayuda: 'API key desde platform.openai.com. La URL base permite usar un servicio compatible con OpenAI.',
+    precios: 'https://openai.com/api/pricing',
   },
   ANTHROPIC: {
     label: 'Anthropic Claude',
     modelos: ['claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-opus-5-5'],
     ayuda: 'API key desde console.anthropic.com.',
+    precios: 'https://www.anthropic.com/pricing',
   },
   MOCK: { label: 'Simulado (pruebas)', modelos: ['demo'], ayuda: 'No llama a ningún servicio: respuestas de prueba, sin costo.' },
 }
+
+// Perfil típico de una consulta del asistente de visitas (Docs/ia-proveedores.md §11 P-7).
+const TOKENS_ENTRADA_CONSULTA = 4000
+const TOKENS_SALIDA_CONSULTA = 800
+
+const usd = (n: number) =>
+  new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: n !== 0 && Math.abs(n) < 0.01 ? 5 : 2,
+  }).format(n)
 
 const fechaHora = (iso: string) =>
   new Date(iso).toLocaleString('es-CL', { dateStyle: 'short', timeStyle: 'short' })
@@ -276,6 +303,7 @@ export default function ProveedoresIAPage() {
                   {p.ultimaPrueba && !p.ultimaPrueba.ok && p.ultimaPrueba.mensaje ? (
                     <p className="text-xs text-destructive">{p.ultimaPrueba.mensaje}</p>
                   ) : null}
+                  <ConsumoMes p={p} />
                   {p.notas ? <p className="text-sm text-muted-foreground">{p.notas}</p> : null}
                 </article>
               ))}
@@ -342,6 +370,10 @@ const formSchema = z.object({
   maxTokens: numeroOpcional(1, 32000, true),
   notas: z.string().max(1000),
   activo: z.boolean(),
+  precioEntradaUsd: numeroOpcional(0, 1000, false),
+  precioSalidaUsd: numeroOpcional(0, 1000, false),
+  presupuestoMensualUsd: numeroOpcional(0.01, 100000, false),
+  alertaPorcentaje: numeroOpcional(1, 100, true),
 })
 type Form = z.infer<typeof formSchema>
 
@@ -375,6 +407,10 @@ function ProveedorFormDialog({
       maxTokens: row?.maxTokens != null ? String(row.maxTokens) : '',
       notas: row?.notas ?? '',
       activo: row?.activo ?? true,
+      precioEntradaUsd: row?.precioEntradaUsd != null ? String(row.precioEntradaUsd) : '',
+      precioSalidaUsd: row?.precioSalidaUsd != null ? String(row.precioSalidaUsd) : '',
+      presupuestoMensualUsd: row?.presupuestoMensualUsd != null ? String(row.presupuestoMensualUsd) : '',
+      alertaPorcentaje: String(row?.alertaPorcentaje ?? 80),
     },
   })
   const proveedor = watch('proveedor')
@@ -388,6 +424,13 @@ function ProveedorFormDialog({
       setError('apiKey', { message: 'La API key es obligatoria' })
       return
     }
+    if (!esMock && v.presupuestoMensualUsd && (!v.precioEntradaUsd || !v.precioSalidaUsd)) {
+      setError(!v.precioEntradaUsd ? 'precioEntradaUsd' : 'precioSalidaUsd', {
+        message: 'Requerido para controlar el presupuesto',
+      })
+      return
+    }
+    const n = (x: string) => (x === '' ? null : Number(x))
     const payload = {
       nombre: v.nombre,
       proveedor: v.proveedor,
@@ -397,6 +440,10 @@ function ProveedorFormDialog({
       temperatura: v.temperatura === '' ? null : Number(v.temperatura),
       maxTokens: v.maxTokens === '' ? null : Number(v.maxTokens),
       notas: v.notas.trim() || null,
+      precioEntradaUsd: esMock ? null : n(v.precioEntradaUsd),
+      precioSalidaUsd: esMock ? null : n(v.precioSalidaUsd),
+      presupuestoMensualUsd: n(v.presupuestoMensualUsd),
+      alertaPorcentaje: Number(v.alertaPorcentaje || 80),
       ...(row ? { activo: v.activo } : {}),
     }
     setGuardando(true)
@@ -506,6 +553,7 @@ function ProveedorFormDialog({
             {err(errors.maxTokens?.message)}
           </div>
         </div>
+        <PresupuestoCampos register={register} errors={errors} watch={watch} esMock={esMock} preciosUrl={info.precios} />
         <div className="space-y-1.5">
           <Label htmlFor="ia-notas">Notas (opcional)</Label>
           <textarea
@@ -539,5 +587,130 @@ function ProveedorFormDialog({
         </DialogFooter>
       </form>
     </DialogContent>
+  )
+}
+
+// ─── Presupuesto: gasto del mes en la tarjeta (§11 P-6, P-8) ───────────────────
+function ConsumoMes({ p }: { p: ProveedorIA }) {
+  const c = p.consumoMes
+  const color =
+    c.estado === 'AGOTADO' ? 'bg-destructive' : c.estado === 'ALERTA' ? 'bg-amber-500' : 'bg-emerald-500'
+  const texto =
+    c.estado === 'AGOTADO'
+      ? 'Presupuesto agotado: el asistente está bloqueado hasta el próximo mes.'
+      : c.estado === 'ALERTA'
+        ? `Superó el ${p.alertaPorcentaje}% del presupuesto.`
+        : null
+  return (
+    <div className="space-y-1.5 rounded-lg bg-muted/50 p-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
+        <span className="font-medium text-foreground">Este mes</span>
+        <span className="text-muted-foreground">
+          <span className="font-semibold text-foreground">{usd(c.costoUsd)}</span>
+          {p.presupuestoMensualUsd != null ? ` de ${usd(p.presupuestoMensualUsd)}` : ' · sin presupuesto definido'}
+          {' · '}
+          {c.llamadas} {c.llamadas === 1 ? 'consulta' : 'consultas'}
+        </span>
+      </div>
+      {c.porcentaje != null ? (
+        <div className="h-1.5 overflow-hidden rounded-full bg-border" role="progressbar" aria-valuenow={c.porcentaje} aria-valuemin={0} aria-valuemax={100}>
+          <div className={cn('h-full rounded-full', color)} style={{ width: `${Math.min(100, c.porcentaje)}%` }} />
+        </div>
+      ) : null}
+      {texto ? (
+        <p className={cn('text-xs', c.estado === 'AGOTADO' ? 'text-destructive' : 'text-amber-600 dark:text-amber-400')}>{texto}</p>
+      ) : null}
+      {p.proveedor !== 'MOCK' && (p.precioEntradaUsd == null || p.precioSalidaUsd == null) ? (
+        <p className="text-xs text-muted-foreground">Sin precios: el gasto no se puede calcular.</p>
+      ) : null}
+    </div>
+  )
+}
+
+// ─── Presupuesto: campos del formulario + estimación (§11 P-1, P-4, P-7) ──────
+function PresupuestoCampos({
+  register,
+  errors,
+  watch,
+  esMock,
+  preciosUrl,
+}: {
+  register: ReturnType<typeof useForm<Form>>['register']
+  errors: ReturnType<typeof useForm<Form>>['formState']['errors']
+  watch: ReturnType<typeof useForm<Form>>['watch']
+  esMock: boolean
+  preciosUrl?: string
+}) {
+  const pe = Number(watch('precioEntradaUsd'))
+  const ps = Number(watch('precioSalidaUsd'))
+  const tope = Number(watch('presupuestoMensualUsd'))
+  const hayPrecios = !esMock && watch('precioEntradaUsd') !== '' && watch('precioSalidaUsd') !== '' && !Number.isNaN(pe + ps)
+  const porConsulta = hayPrecios ? (TOKENS_ENTRADA_CONSULTA * pe + TOKENS_SALIDA_CONSULTA * ps) / 1_000_000 : 0
+  const err = (m?: string) => (m ? <p className="text-xs text-destructive">{m}</p> : null)
+
+  return (
+    <fieldset className="space-y-3 rounded-lg border border-border p-4">
+      <legend className="px-1 text-sm font-semibold text-foreground">Presupuesto</legend>
+      {!esMock ? (
+        <>
+          <div className="grid items-end gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="ia-pe">Precio entrada (USD / 1M tokens)</Label>
+              <Input id="ia-pe" inputMode="decimal" placeholder="Ej. 0.30" {...register('precioEntradaUsd')} />
+              {err(errors.precioEntradaUsd?.message)}
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="ia-ps">Precio salida (USD / 1M tokens)</Label>
+              <Input id="ia-ps" inputMode="decimal" placeholder="Ej. 2.50" {...register('precioSalidaUsd')} />
+              {err(errors.precioSalidaUsd?.message)}
+            </div>
+          </div>
+          {preciosUrl ? (
+            <p className="text-xs text-muted-foreground">
+              Precios vigentes del modelo en{' '}
+              <a href={preciosUrl} target="_blank" rel="noreferrer" className="underline underline-offset-2">
+                la página de precios del proveedor
+              </a>
+              .
+            </p>
+          ) : null}
+        </>
+      ) : (
+        <p className="text-xs text-muted-foreground">El proveedor simulado no tiene costo.</p>
+      )}
+      <div className="grid items-end gap-3 sm:grid-cols-2">
+        <div className="space-y-1.5">
+          <Label htmlFor="ia-tope">Presupuesto mensual (USD, opcional)</Label>
+          <Input id="ia-tope" inputMode="decimal" placeholder="Sin límite" {...register('presupuestoMensualUsd')} />
+          {err(errors.presupuestoMensualUsd?.message)}
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="ia-alerta">Alertar al (% del presupuesto)</Label>
+          <Input id="ia-alerta" inputMode="numeric" placeholder="80" {...register('alertaPorcentaje')} />
+          {err(errors.alertaPorcentaje?.message)}
+        </div>
+      </div>
+      {hayPrecios ? (
+        <div className="rounded-md bg-muted/60 p-3 text-xs text-muted-foreground">
+          <p>
+            Costo aproximado por consulta: <span className="font-semibold text-foreground">{usd(porConsulta)}</span>{' '}
+            <span>
+              (≈ {TOKENS_ENTRADA_CONSULTA.toLocaleString('es-CL')} tokens de entrada con 3 fotos y{' '}
+              {TOKENS_SALIDA_CONSULTA.toLocaleString('es-CL')} de salida).
+            </span>
+          </p>
+          {tope > 0 && porConsulta > 0 ? (
+            <p className="pt-1">
+              Con {usd(tope)} al mes alcanzan ≈{' '}
+              <span className="font-semibold text-foreground">{Math.floor(tope / porConsulta).toLocaleString('es-CL')}</span>{' '}
+              consultas. Es una referencia: el gasto real se mide con los tokens de cada respuesta.
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+      <p className="text-xs text-muted-foreground">
+        Al alcanzar el presupuesto, el asistente se bloquea hasta el mes siguiente (o hasta subir el tope).
+      </p>
+    </fieldset>
   )
 }

@@ -1,4 +1,4 @@
-import type { Prisma, UsoIA } from '@prisma/client'
+import { Prisma, type UsoIA } from '@prisma/client'
 import { prisma } from '../../../lib/prisma.js'
 
 const conUsos = { asignaciones: { select: { uso: true } } } satisfies Prisma.ProveedorIAInclude
@@ -47,6 +47,33 @@ export const iaRepository = {
       where: { id },
       data: { ultimaPruebaEn: new Date(), ultimaPruebaOk: ok, ultimaPruebaMsg: mensaje.slice(0, 500) },
     })
+  },
+
+  /**
+   * Gasto del mes calendario en curso, en hora de Chile (§11 P-4). creadoEn se guarda
+   * en UTC sin zona: el inicio de mes local se lleva a UTC para comparar.
+   */
+  async consumoMes(ids: number[]) {
+    if (!ids.length) return new Map<number, { costoUsd: number; llamadas: number; tokensEntrada: number; tokensSalida: number }>()
+    const filas = await prisma.$queryRaw<
+      Array<{ id: number; costo: Prisma.Decimal | null; llamadas: bigint; te: bigint | null; ts: bigint | null }>
+    >`
+      SELECT "proveedorIAId" AS id, SUM("costoUsd") AS costo, COUNT(*) AS llamadas,
+             SUM("tokensEntrada") AS te, SUM("tokensSalida") AS ts
+      FROM "ConsumoIA"
+      WHERE "proveedorIAId" IN (${Prisma.join(ids)})
+        AND "creadoEn" >= ((date_trunc('month', now() AT TIME ZONE 'America/Santiago') AT TIME ZONE 'America/Santiago') AT TIME ZONE 'UTC')
+      GROUP BY "proveedorIAId"`
+    return new Map(
+      filas.map((f) => [
+        f.id,
+        { costoUsd: Number(f.costo ?? 0), llamadas: Number(f.llamadas), tokensEntrada: Number(f.te ?? 0), tokensSalida: Number(f.ts ?? 0) },
+      ])
+    )
+  },
+
+  registrarConsumo(data: Prisma.ConsumoIAUncheckedCreateInput) {
+    return prisma.consumoIA.create({ data })
   },
 
   listarAsignaciones() {

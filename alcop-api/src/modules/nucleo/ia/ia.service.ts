@@ -3,22 +3,44 @@ import {
   crearAdaptadorIA,
   type AdaptadorIA,
   type ConfigAdaptadorIA,
+  type RespuestaIA,
+  type SolicitudIA,
 } from '../../../shared/ai/analisis-ia.adapter.js'
 import { cifrarSecreto, descifrarSecreto } from '../../../shared/ai/cifrado.js'
 import { BusinessError, ConflictError, NotFoundError } from '../../../shared/errors.js'
 import { iaRepository } from './ia.repository.js'
 import type { ActualizarProveedorInput, CrearProveedorInput } from './ia.schema.js'
-import type { ProveedorIADTO, ResultadoPruebaDTO, UsoIADTO } from './ia.types.js'
+import type { ConsumoMesDTO, ProveedorIADTO, ResultadoPruebaDTO, UsoIADTO } from './ia.types.js'
 
-// Maestro de proveedores de IA y asignación por uso (Docs/ia-proveedores.md).
+// Maestro de proveedores de IA, asignación por uso y control de presupuesto
+// (Docs/ia-proveedores.md, §11).
 
 export const DESCRIPCION_USOS: Record<UsoIA, string> = {
   ASISTENTE_VISITAS: 'Asistente IA para la elaboración de visitas',
 }
 
 type FilaConUsos = ProveedorIA & { asignaciones: Array<{ uso: UsoIA }> }
+type Gasto = { costoUsd: number; llamadas: number; tokensEntrada: number; tokensSalida: number }
+const SIN_GASTO: Gasto = { costoUsd: 0, llamadas: 0, tokensEntrada: 0, tokensSalida: 0 }
 
-function toDTO(r: FilaConUsos): ProveedorIADTO {
+const num = (d: { toString(): string } | null) => (d === null ? null : Number(d))
+
+/** Costo de una llamada (§11 P-2). Sin precios → 0 (no se puede calcular). */
+export function costoLlamada(fila: Pick<ProveedorIA, 'precioEntradaUsd' | 'precioSalidaUsd'>, tokensEntrada = 0, tokensSalida = 0) {
+  const pe = num(fila.precioEntradaUsd) ?? 0
+  const ps = num(fila.precioSalidaUsd) ?? 0
+  return (tokensEntrada * pe + tokensSalida * ps) / 1_000_000
+}
+
+function consumoMesDTO(fila: ProveedorIA, g: Gasto): ConsumoMesDTO {
+  const tope = num(fila.presupuestoMensualUsd)
+  const porcentaje = tope ? Math.round((g.costoUsd / tope) * 1000) / 10 : null
+  const estado: ConsumoMesDTO['estado'] =
+    porcentaje === null ? 'SIN_PRESUPUESTO' : porcentaje >= 100 ? 'AGOTADO' : porcentaje >= fila.alertaPorcentaje ? 'ALERTA' : 'OK'
+  return { ...g, costoUsd: Math.round(g.costoUsd * 1e6) / 1e6, porcentaje, estado }
+}
+
+function toDTO(r: FilaConUsos, gasto: Gasto = SIN_GASTO): ProveedorIADTO {
   return {
     id: r.id,
     nombre: r.nombre,
@@ -27,7 +49,7 @@ function toDTO(r: FilaConUsos): ProveedorIADTO {
     tieneApiKey: !!r.apiKeyCifrada,
     apiKeyFinal: r.apiKeyFinal,
     baseUrl: r.baseUrl,
-    temperatura: r.temperatura === null ? null : Number(r.temperatura),
+    temperatura: num(r.temperatura),
     maxTokens: r.maxTokens,
     activo: r.activo,
     notas: r.notas,
@@ -35,6 +57,11 @@ function toDTO(r: FilaConUsos): ProveedorIADTO {
       r.ultimaPruebaEn && r.ultimaPruebaOk !== null
         ? { en: r.ultimaPruebaEn.toISOString(), ok: r.ultimaPruebaOk, mensaje: r.ultimaPruebaMsg }
         : null,
+    precioEntradaUsd: num(r.precioEntradaUsd),
+    precioSalidaUsd: num(r.precioSalidaUsd),
+    presupuestoMensualUsd: num(r.presupuestoMensualUsd),
+    alertaPorcentaje: r.alertaPorcentaje,
+    consumoMes: consumoMesDTO(r, gasto),
     usos: r.asignaciones.map((a) => a.uso),
     creadoEn: r.creadoEn.toISOString(),
     actualizadoEn: r.actualizadoEn?.toISOString() ?? null,
@@ -49,10 +76,24 @@ async function asegurarNombreLibre(nombre: string, excluirId?: number) {
   }
 }
 
+/** §11 P-4: con presupuesto, los dos precios son obligatorios (salvo MOCK, que cuesta 0). */
+function validarPrecios(proveedor: string, presupuesto: unknown, pe: unknown, ps: unknown) {
+  if (proveedor !== 'MOCK' && presupuesto != null && (pe == null || ps == null)) {
+    throw new BusinessError(
+      'IA_PRECIOS_REQUERIDOS',
+      'Para definir un presupuesto mensual ingrese los precios de entrada y salida del modelo.'
+    )
+  }
+}
+
 async function obtenerFila(id: number) {
   const fila = await iaRepository.buscarPorId(id)
   if (!fila) throw new NotFoundError('Configuración de IA', String(id))
   return fila
+}
+
+async function gastoDe(id: number): Promise<Gasto> {
+  return (await iaRepository.consumoMes([id])).get(id) ?? SIN_GASTO
 }
 
 /** Config para el adaptador, con la key descifrada SOLO en memoria. */
@@ -65,22 +106,75 @@ function configAdaptador(fila: ProveedorIA): ConfigAdaptadorIA {
     modelo: fila.modelo,
     apiKey: fila.apiKeyCifrada ? descifrarSecreto(fila.apiKeyCifrada) : null,
     baseUrl: fila.baseUrl,
-    temperatura: fila.temperatura === null ? null : Number(fila.temperatura),
+    temperatura: num(fila.temperatura),
     maxTokens: fila.maxTokens,
+  }
+}
+
+/** ¿Se agotó el presupuesto del mes? (§11 P-5) */
+function presupuestoAgotado(fila: ProveedorIA, gasto: Gasto) {
+  const tope = num(fila.presupuestoMensualUsd)
+  return tope !== null && gasto.costoUsd >= tope
+}
+
+/**
+ * Envuelve el adaptador: antes de cada llamada verifica el presupuesto (P-5) y
+ * después registra tokens y costo reales (P-2, P-3), exitosa o no.
+ */
+function adaptadorMedido(fila: ProveedorIA, uso: UsoIA | null, usuarioId: string | null, controlar: boolean): AdaptadorIA {
+  const base = crearAdaptadorIA(configAdaptador(fila))
+  return {
+    async generar(solicitud: SolicitudIA): Promise<RespuestaIA> {
+      if (controlar && presupuestoAgotado(fila, await gastoDe(fila.id))) {
+        throw new BusinessError(
+          'IA_PRESUPUESTO_AGOTADO',
+          'Se alcanzó el presupuesto mensual del asistente de IA. Contacte al administrador.',
+          409
+        )
+      }
+      try {
+        const r = await base.generar(solicitud)
+        const tokensEntrada = r.tokensEntrada ?? 0
+        const tokensSalida = r.tokensSalida ?? 0
+        await iaRepository.registrarConsumo({
+          proveedorIAId: fila.id,
+          uso,
+          usuarioId,
+          tokensEntrada,
+          tokensSalida,
+          costoUsd: costoLlamada(fila, tokensEntrada, tokensSalida),
+          ok: true,
+        })
+        return r
+      } catch (err) {
+        await iaRepository.registrarConsumo({
+          proveedorIAId: fila.id,
+          uso,
+          usuarioId,
+          costoUsd: 0,
+          ok: false,
+          error: (err instanceof Error ? err.message : 'Error desconocido').slice(0, 500),
+        })
+        throw err
+      }
+    },
   }
 }
 
 export const iaService = {
   async listar(): Promise<ProveedorIADTO[]> {
-    return (await iaRepository.listar()).map(toDTO)
+    const filas = await iaRepository.listar()
+    const gastos = await iaRepository.consumoMes(filas.map((f) => f.id))
+    return filas.map((f) => toDTO(f, gastos.get(f.id)))
   },
 
   async obtener(id: number): Promise<ProveedorIADTO> {
-    return toDTO(await obtenerFila(id))
+    return toDTO(await obtenerFila(id), await gastoDe(id))
   },
 
   async crear(data: CrearProveedorInput, usuarioId: string): Promise<ProveedorIADTO> {
     await asegurarNombreLibre(data.nombre)
+    validarPrecios(data.proveedor, data.presupuestoMensualUsd, data.precioEntradaUsd, data.precioSalidaUsd)
     const conKey = data.proveedor !== 'MOCK' && data.apiKey
     const fila = await iaRepository.crear({
       nombre: data.nombre,
@@ -93,6 +187,10 @@ export const iaService = {
       maxTokens: data.maxTokens ?? null,
       activo: data.activo ?? true,
       notas: data.notas || null,
+      precioEntradaUsd: data.precioEntradaUsd ?? null,
+      precioSalidaUsd: data.precioSalidaUsd ?? null,
+      presupuestoMensualUsd: data.presupuestoMensualUsd ?? null,
+      ...(data.alertaPorcentaje !== undefined ? { alertaPorcentaje: data.alertaPorcentaje } : {}),
       creadoPor: usuarioId,
     })
     return toDTO(fila)
@@ -113,27 +211,37 @@ export const iaService = {
     if (data.activo === false && actual.asignaciones.length) {
       throw new ConflictError('Esta configuración está asignada a un uso: asigne otra antes de desactivarla.')
     }
+    const pick = <K extends 'presupuestoMensualUsd' | 'precioEntradaUsd' | 'precioSalidaUsd'>(k: K) =>
+      data[k] !== undefined ? data[k] : num(actual[k])
+    validarPrecios(proveedor, pick('presupuestoMensualUsd'), pick('precioEntradaUsd'), pick('precioSalidaUsd'))
 
     let keyCampos: { apiKeyCifrada?: string | null; apiKeyFinal?: string | null } = {}
     if (proveedor === 'MOCK') keyCampos = { apiKeyCifrada: null, apiKeyFinal: null }
     else if (keyNueva) keyCampos = { apiKeyCifrada: cifrarSecreto(keyNueva), apiKeyFinal: finalKey(keyNueva) }
 
     const cambiaConexion = cambiaProveedor || !!keyNueva || data.modelo !== undefined || data.baseUrl !== undefined
+    const opcionales = [
+      'nombre',
+      'modelo',
+      'baseUrl',
+      'temperatura',
+      'maxTokens',
+      'activo',
+      'precioEntradaUsd',
+      'precioSalidaUsd',
+      'presupuestoMensualUsd',
+      'alertaPorcentaje',
+    ] as const
     const fila = await iaRepository.actualizar(id, {
-      ...(data.nombre !== undefined ? { nombre: data.nombre } : {}),
+      ...Object.fromEntries(opcionales.filter((k) => data[k] !== undefined).map((k) => [k, data[k]])),
       proveedor,
-      ...(data.modelo !== undefined ? { modelo: data.modelo } : {}),
       ...keyCampos,
-      ...(data.baseUrl !== undefined ? { baseUrl: data.baseUrl } : {}),
-      ...(data.temperatura !== undefined ? { temperatura: data.temperatura } : {}),
-      ...(data.maxTokens !== undefined ? { maxTokens: data.maxTokens } : {}),
-      ...(data.activo !== undefined ? { activo: data.activo } : {}),
       ...(data.notas !== undefined ? { notas: data.notas || null } : {}),
       // La última prueba deja de ser representativa si cambió la conexión.
       ...(cambiaConexion ? { ultimaPruebaEn: null, ultimaPruebaOk: null, ultimaPruebaMsg: null } : {}),
       actualizadoPor: usuarioId,
     })
-    return toDTO(fila)
+    return toDTO(fila, await gastoDe(id))
   },
 
   async eliminar(id: number, usuarioId: string): Promise<void> {
@@ -144,14 +252,15 @@ export const iaService = {
     await iaRepository.eliminar(id, usuarioId)
   },
 
-  async probar(id: number): Promise<ResultadoPruebaDTO> {
+  /** Prueba de conexión: se registra en el consumo pero no se bloquea por presupuesto (P-5). */
+  async probar(id: number, usuarioId: string): Promise<ResultadoPruebaDTO> {
     const fila = await obtenerFila(id)
     const inicio = Date.now()
     let ok = false
     let mensaje: string
     let respuesta: string | null = null
     try {
-      const r = await crearAdaptadorIA(configAdaptador(fila)).generar({
+      const r = await adaptadorMedido(fila, null, usuarioId, false).generar({
         sistema: 'Eres una prueba de conexión. Responde únicamente: OK',
         mensajes: [{ rol: 'usuario', texto: 'Prueba de conexión del sistema ALCOP.' }],
         maxTokens: 256,
@@ -192,22 +301,31 @@ export const iaService = {
     return this.listarUsos()
   },
 
-  async disponible(uso: UsoIA): Promise<boolean> {
+  /** Para la UI del asistente: sin datos del proveedor, solo si se puede usar y por qué no. */
+  async disponible(uso: UsoIA): Promise<{ disponible: boolean; motivo: 'SIN_CONFIGURAR' | 'PRESUPUESTO_AGOTADO' | null }> {
     const a = await iaRepository.buscarAsignacion(uso)
-    return !!a && a.proveedorIA.activo && !a.proveedorIA.eliminadoEn
+    if (!a || !a.proveedorIA.activo || a.proveedorIA.eliminadoEn) return { disponible: false, motivo: 'SIN_CONFIGURAR' }
+    if (presupuestoAgotado(a.proveedorIA, await gastoDe(a.proveedorIA.id))) {
+      return { disponible: false, motivo: 'PRESUPUESTO_AGOTADO' }
+    }
+    return { disponible: true, motivo: null }
   },
 
   /**
    * Punto de entrada para los módulos consumidores (p. ej. el asistente de visitas):
-   * entrega el adaptador del proveedor asignado al uso. R-5: sin asignación → no disponible.
+   * adaptador del proveedor asignado al uso, con control de presupuesto y registro de
+   * consumo por usuario (§11). R-5: sin asignación → no disponible.
    */
-  async adaptadorParaUso(uso: UsoIA): Promise<{ adaptador: AdaptadorIA; proveedor: string; modelo: string }> {
+  async adaptadorParaUso(
+    uso: UsoIA,
+    usuarioId: string
+  ): Promise<{ adaptador: AdaptadorIA; proveedor: string; modelo: string }> {
     const a = await iaRepository.buscarAsignacion(uso)
     if (!a || !a.proveedorIA.activo || a.proveedorIA.eliminadoEn) {
       throw new BusinessError('IA_NO_DISPONIBLE', 'El asistente de IA no está configurado. Contacte al administrador.', 409)
     }
     return {
-      adaptador: crearAdaptadorIA(configAdaptador(a.proveedorIA)),
+      adaptador: adaptadorMedido(a.proveedorIA, uso, usuarioId, true),
       proveedor: a.proveedorIA.proveedor,
       modelo: a.proveedorIA.modelo,
     }

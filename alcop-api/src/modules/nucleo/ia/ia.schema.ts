@@ -19,6 +19,10 @@ const baseUrl = z
   .url('URL inválida')
   .refine((u) => u.startsWith('https://'), 'La URL debe ser https')
 const textoOpcional = (max: number) => z.string().trim().max(max)
+// Presupuesto (§11): USD por 1M tokens y tope mensual USD.
+const precio = z.number().min(0).max(1000)
+const presupuesto = z.number().min(0.01).max(100000)
+const alerta = z.number().int().min(1).max(100)
 
 export const crearProveedorSchema = z
   .object({
@@ -31,6 +35,10 @@ export const crearProveedorSchema = z
     maxTokens: z.number().int().min(1).max(32000).nullish(),
     activo: z.boolean().optional(),
     notas: textoOpcional(1000).nullish(),
+    precioEntradaUsd: precio.nullish(),
+    precioSalidaUsd: precio.nullish(),
+    presupuestoMensualUsd: presupuesto.nullish(),
+    alertaPorcentaje: alerta.optional(),
   })
   .refine((d) => d.proveedor === 'MOCK' || !!d.apiKey, {
     message: 'La API key es obligatoria para este proveedor',
@@ -49,6 +57,10 @@ export const actualizarProveedorSchema = z
     maxTokens: z.number().int().min(1).max(32000).nullish(),
     activo: z.boolean().optional(),
     notas: textoOpcional(1000).nullish(),
+    precioEntradaUsd: precio.nullish(),
+    precioSalidaUsd: precio.nullish(),
+    presupuestoMensualUsd: presupuesto.nullish(),
+    alertaPorcentaje: alerta.optional(),
   })
   .refine((d) => Object.keys(d).length > 0, { message: 'Debe enviar al menos un campo a actualizar' })
 

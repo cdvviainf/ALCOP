@@ -14,9 +14,24 @@ export interface ProveedorIADTO {
   activo: boolean
   notas: string | null
   ultimaPrueba: { en: string; ok: boolean; mensaje: string | null } | null
+  precioEntradaUsd: number | null
+  precioSalidaUsd: number | null
+  presupuestoMensualUsd: number | null
+  alertaPorcentaje: number
+  consumoMes: ConsumoMesDTO
   usos: UsoIA[]
   creadoEn: string
   actualizadoEn: string | null
+}
+
+/** Gasto del mes calendario en curso (hora de Chile), §11 P-8. */
+export interface ConsumoMesDTO {
+  costoUsd: number
+  llamadas: number
+  tokensEntrada: number
+  tokensSalida: number
+  porcentaje: number | null // del presupuesto; null si no hay presupuesto
+  estado: 'SIN_PRESUPUESTO' | 'OK' | 'ALERTA' | 'AGOTADO'
 }
 
 export interface UsoIADTO {

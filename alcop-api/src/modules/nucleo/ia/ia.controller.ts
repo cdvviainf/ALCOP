@@ -41,8 +41,9 @@ export const iaController = {
   },
 
   async probar(request: FastifyRequest, reply: FastifyReply) {
+    if (!request.usuarioId) throw new UnauthorizedError()
     const { id } = proveedorIdParamSchema.parse(request.params)
-    return reply.send(await iaService.probar(id))
+    return reply.send(await iaService.probar(id, request.usuarioId))
   },
 
   async listarUsos(_request: FastifyRequest, reply: FastifyReply) {
@@ -63,6 +64,6 @@ export const iaController = {
 
   async disponible(request: FastifyRequest, reply: FastifyReply) {
     const { uso } = usoParamSchema.parse(request.params)
-    return reply.send({ disponible: await iaService.disponible(uso) })
+    return reply.send(await iaService.disponible(uso))
   },
 }

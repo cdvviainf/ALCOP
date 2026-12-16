@@ -1,6 +1,7 @@
 # ia-proveedores.md — Maestro de Proveedores de IA (ALCOP)
 
-> Estado: **v0.1 borrador (16-12-2026)** — pedido de Christian: "un maestro de datos de la o las IAs a utilizar, de
+> Estado: **v0.2 borrador (16-12-2026)** — v0.2 agrega **control de presupuesto** (§11).
+> Estado anterior: **v0.1 borrador (16-12-2026)** — pedido de Christian: "un maestro de datos de la o las IAs a utilizar, de
 > distintos proveedores, pudiendo activar una u otra" para el **Asistente IA de visitas**. Las decisiones marcadas
 > **(D-n)** son propuestas de VIAIN, revisables antes de cerrar. El comportamiento del asistente en sí (qué propone,
 > en qué pantallas, con qué prompt) es otro spec: `asistente-visitas-ia.md` (pendiente).
@@ -60,7 +61,13 @@ model ProveedorIA {
   ultimaPruebaEn DateTime?
   ultimaPruebaOk Boolean?
   ultimaPruebaMsg String?
+  // Presupuesto (§11): precios USD por 1M tokens y tope mensual USD (null = sin tope)
+  precioEntradaUsd    Decimal? @db.Decimal(10, 4)
+  precioSalidaUsd     Decimal? @db.Decimal(10, 4)
+  presupuestoMensualUsd Decimal? @db.Decimal(10, 2)
+  alertaPorcentaje    Int      @default(80)
   asignaciones   AsignacionUsoIA[]
+  consumos       ConsumoIA[]
   creadoEn       DateTime        @default(now())
   creadoPor      String?
   actualizadoEn  DateTime?       @updatedAt
@@ -75,6 +82,19 @@ model AsignacionUsoIA {
   proveedorIA    ProveedorIA @relation(fields: [proveedorIAId], references: [id])
   actualizadoEn  DateTime    @updatedAt
   actualizadoPor String?
+}
+
+model ConsumoIA {            // una fila por llamada al proveedor (§11)
+  id            Int         @id @default(autoincrement())
+  proveedorIAId Int
+  uso           UsoIA?      // null = prueba de conexión
+  usuarioId     String?
+  tokensEntrada Int         @default(0)
+  tokensSalida  Int         @default(0)
+  costoUsd      Decimal     @db.Decimal(12, 6)
+  ok            Boolean
+  error         String?
+  creadoEn      DateTime    @default(now())
 }
 ```
 
@@ -140,10 +160,33 @@ ingresarlas (la prueba de conexión lo informa).
   del uso activo.
 - Costos: los cobra cada proveedor a la cuenta de ALCOP (alcop-esquema.html §11).
 
+## 11. Control de presupuesto (v0.2)
+
+**Propósito:** acotar el gasto en IA, que cobra cada proveedor por tokens a la cuenta de ALCOP.
+
+- **P-1 Precios por configuración:** el admin ingresa el precio del modelo en **USD por millón de tokens** de entrada y de
+  salida (los publica cada proveedor; cambian en el tiempo, por eso no se fijan en el código). La pantalla enlaza la
+  página de precios de cada proveedor.
+- **P-2 Costo por llamada:** `costo = tokensEntrada × precioEntrada / 1e6 + tokensSalida × precioSalida / 1e6`, con los
+  tokens **reales** que informa el proveedor en cada respuesta (incluyen las imágenes). `MOCK` cuesta 0.
+- **P-3 Registro:** toda llamada (uso del asistente y pruebas de conexión) queda en `ConsumoIA`, exitosa o no.
+- **P-4 Presupuesto mensual:** opcional por configuración (USD). El mes es **calendario en hora de Chile**. Si se define
+  presupuesto, los dos precios son obligatorios (sin precio no se puede calcular el gasto).
+- **P-5 Bloqueo:** antes de cada llamada se compara el gasto del mes con el presupuesto; si lo alcanzó o superó, la
+  llamada se rechaza con `IA_PRESUPUESTO_AGOTADO` (el asistente informa al usuario). La última llamada puede pasarse
+  levemente del tope (el costo exacto se conoce recién con la respuesta). La prueba de conexión no se bloquea.
+- **P-6 Alerta:** al superar `alertaPorcentaje` (default 80 %) la pantalla lo muestra en amarillo; al 100 %, en rojo.
+  Aviso por correo/push al admin: pendiente (depende de `alertas.md`).
+- **P-7 Estimación:** el formulario muestra un costo aproximado **por consulta** con un perfil típico de visita
+  (≈ 4.000 tokens de entrada — texto + 3 fotos — y ≈ 800 de salida) y cuántas consultas alcanza el presupuesto.
+  Es referencial: el consumo real se mide con P-2.
+- **P-8 Visibilidad:** el listado muestra por configuración el gasto del mes, número de llamadas y % del presupuesto.
+
 ## 10. Pendientes
 
 - [ ] Spec del **Asistente IA de visitas** (`asistente-visitas-ia.md`): qué genera, en qué pantallas (web/app),
   formato fijo del informe (CLAUDE.md §7), revisión obligatoria del usuario antes de guardar.
-- [ ] Registro de consumo (tokens/costo por llamada y por usuario) — diferido.
+- [x] Registro de consumo y presupuesto mensual — v0.2 (§11).
+- [ ] Aviso por correo/push al superar el umbral (P-6) e historial de consumo por mes en pantalla.
 - [ ] Respaldo automático entre proveedores — diferido (D-5).
 - [ ] `IA_SECRET_KEY` en Coolify PRD antes de cargar keys reales.

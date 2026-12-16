@@ -1019,7 +1019,13 @@ model ProveedorIA {
   ultimaPruebaEn  DateTime?
   ultimaPruebaOk  Boolean?
   ultimaPruebaMsg String?
+  // Control de presupuesto (Docs/ia-proveedores.md §11): USD por 1M tokens y tope mensual.
+  precioEntradaUsd      Decimal?  @db.Decimal(10, 4)
+  precioSalidaUsd       Decimal?  @db.Decimal(10, 4)
+  presupuestoMensualUsd Decimal?  @db.Decimal(10, 2)
+  alertaPorcentaje      Int       @default(80)
   asignaciones    AsignacionUsoIA[]
+  consumos        ConsumoIA[]
   creadoEn        DateTime          @default(now())
   creadoPor       String?
   actualizadoEn   DateTime?         @updatedAt
@@ -1036,4 +1042,21 @@ model AsignacionUsoIA {
   actualizadoPor String?
 
   @@index([proveedorIAId])
+}
+
+// Una fila por llamada a un proveedor de IA (Docs/ia-proveedores.md §11, P-3).
+model ConsumoIA {
+  id            Int         @id @default(autoincrement())
+  proveedorIAId Int
+  proveedorIA   ProveedorIA @relation(fields: [proveedorIAId], references: [id])
+  uso           UsoIA? // null = prueba de conexión
+  usuarioId     String?
+  tokensEntrada Int         @default(0)
+  tokensSalida  Int         @default(0)
+  costoUsd      Decimal     @db.Decimal(12, 6)
+  ok            Boolean
+  error         String?
+  creadoEn      DateTime    @default(now())
+
+  @@index([proveedorIAId, creadoEn])
 }

@@ -16,6 +16,8 @@ vi.mock('../src/modules/nucleo/ia/ia.repository.js', () => ({
     actualizar: vi.fn(),
     eliminar: vi.fn(),
     registrarPrueba: vi.fn(),
+    consumoMes: vi.fn(),
+    registrarConsumo: vi.fn(),
     listarAsignaciones: vi.fn(),
     buscarAsignacion: vi.fn(),
     asignar: vi.fn(),
@@ -25,7 +27,7 @@ vi.mock('../src/modules/nucleo/ia/ia.repository.js', () => ({
 
 const { cifrarSecreto, descifrarSecreto } = await import('../src/shared/ai/cifrado.js')
 const { crearAdaptadorIA } = await import('../src/shared/ai/analisis-ia.adapter.js')
-const { iaService } = await import('../src/modules/nucleo/ia/ia.service.js')
+const { iaService, costoLlamada } = await import('../src/modules/nucleo/ia/ia.service.js')
 const { iaRepository } = await import('../src/modules/nucleo/ia/ia.repository.js')
 const repo = vi.mocked(iaRepository)
 
@@ -45,6 +47,10 @@ function fila(over: Record<string, unknown> = {}) {
     ultimaPruebaEn: null,
     ultimaPruebaOk: null,
     ultimaPruebaMsg: null,
+    precioEntradaUsd: null,
+    precioSalidaUsd: null,
+    presupuestoMensualUsd: null,
+    alertaPorcentaje: 80,
     asignaciones: [] as Array<{ uso: string }>,
     creadoEn: new Date('2026-12-16T00:00:00Z'),
     creadoPor: 'u1',
@@ -62,6 +68,7 @@ beforeEach(() => {
   envMock.IA_SECRET_KEY = SECRET
   vi.stubGlobal('fetch', fetchMock)
   repo.existeNombre.mockResolvedValue(0 as never)
+  repo.consumoMes.mockResolvedValue(new Map() as never)
 })
 afterEach(() => vi.unstubAllGlobals())
 
@@ -192,7 +199,7 @@ describe('servicio de proveedores', () => {
   it('probar: registra el resultado; con error del proveedor queda ok=false', async () => {
     repo.buscarPorId.mockResolvedValue(fila())
     fetchMock.mockResolvedValue(new Response('{"error":{"message":"quota"}}', { status: 429 }))
-    const r = await iaService.probar(1)
+    const r = await iaService.probar(1, 'u1')
     expect(r.ok).toBe(false)
     expect(r.mensaje).toContain('429')
     expect(repo.registrarPrueba).toHaveBeenCalledWith(1, false, expect.stringContaining('quota'))
@@ -200,12 +207,78 @@ describe('servicio de proveedores', () => {
 
   it('adaptadorParaUso: sin asignación → IA_NO_DISPONIBLE (R-5); con asignación usa la key descifrada', async () => {
     repo.buscarAsignacion.mockResolvedValue(null as never)
-    await expect(iaService.adaptadorParaUso('ASISTENTE_VISITAS')).rejects.toMatchObject({ code: 'IA_NO_DISPONIBLE' })
+    await expect(iaService.adaptadorParaUso('ASISTENTE_VISITAS', 'u1')).rejects.toMatchObject({ code: 'IA_NO_DISPONIBLE' })
 
     repo.buscarAsignacion.mockResolvedValue({ uso: 'ASISTENTE_VISITAS', proveedorIA: fila() } as never)
     fetchMock.mockResolvedValue(okJson({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] }))
-    const { adaptador } = await iaService.adaptadorParaUso('ASISTENTE_VISITAS')
+    const { adaptador } = await iaService.adaptadorParaUso('ASISTENTE_VISITAS', 'u1')
     await adaptador.generar({ mensajes: [{ rol: 'usuario', texto: 'x' }] })
     expect(fetchMock.mock.calls[0][1].headers['x-goog-api-key']).toBe('AIza-secreta-1234')
+  })
+})
+
+describe('control de presupuesto (§11)', () => {
+  const D = (n: number) => ({ toString: () => String(n) })
+  const conPrecios = (over: Record<string, unknown> = {}) =>
+    fila({ precioEntradaUsd: D(0.3), precioSalidaUsd: D(2.5), presupuestoMensualUsd: D(10), ...over })
+  const gasto = (costoUsd: number) => new Map([[1, { costoUsd, llamadas: 3, tokensEntrada: 1, tokensSalida: 1 }]])
+
+  it('costo = tokens × precio por millón (P-2)', () => {
+    expect(costoLlamada({ precioEntradaUsd: D(0.3), precioSalidaUsd: D(2.5) } as never, 4000, 800)).toBeCloseTo(0.0032, 10)
+    expect(costoLlamada({ precioEntradaUsd: null, precioSalidaUsd: null } as never, 4000, 800)).toBe(0)
+  })
+
+  it('registra tokens y costo reales de cada llamada con usuario y uso (P-3)', async () => {
+    repo.buscarAsignacion.mockResolvedValue({ uso: 'ASISTENTE_VISITAS', proveedorIA: conPrecios() } as never)
+    fetchMock.mockResolvedValue(
+      okJson({ candidates: [{ content: { parts: [{ text: 'ok' }] } }], usageMetadata: { promptTokenCount: 4000, candidatesTokenCount: 800 } })
+    )
+    const { adaptador } = await iaService.adaptadorParaUso('ASISTENTE_VISITAS', 'u9')
+    await adaptador.generar({ mensajes: [{ rol: 'usuario', texto: 'x' }] })
+    const c = repo.registrarConsumo.mock.calls[0][0] as any
+    expect(c).toMatchObject({ proveedorIAId: 1, uso: 'ASISTENTE_VISITAS', usuarioId: 'u9', tokensEntrada: 4000, tokensSalida: 800, ok: true })
+    expect(c.costoUsd).toBeCloseTo(0.0032, 10)
+  })
+
+  it('un error del proveedor también queda registrado, con costo 0', async () => {
+    repo.buscarAsignacion.mockResolvedValue({ uso: 'ASISTENTE_VISITAS', proveedorIA: conPrecios() } as never)
+    fetchMock.mockResolvedValue(new Response('{"error":{"message":"boom"}}', { status: 500 }))
+    const { adaptador } = await iaService.adaptadorParaUso('ASISTENTE_VISITAS', 'u1')
+    await expect(adaptador.generar({ mensajes: [{ rol: 'usuario', texto: 'x' }] })).rejects.toMatchObject({ code: 'IA_ERROR_PROVEEDOR' })
+    expect(repo.registrarConsumo.mock.calls[0][0]).toMatchObject({ ok: false, costoUsd: 0 })
+  })
+
+  it('presupuesto alcanzado → bloquea la llamada sin tocar al proveedor (P-5)', async () => {
+    repo.buscarAsignacion.mockResolvedValue({ uso: 'ASISTENTE_VISITAS', proveedorIA: conPrecios() } as never)
+    repo.consumoMes.mockResolvedValue(gasto(10) as never)
+    const { adaptador } = await iaService.adaptadorParaUso('ASISTENTE_VISITAS', 'u1')
+    await expect(adaptador.generar({ mensajes: [{ rol: 'usuario', texto: 'x' }] })).rejects.toMatchObject({ code: 'IA_PRESUPUESTO_AGOTADO' })
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(await iaService.disponible('ASISTENTE_VISITAS')).toEqual({ disponible: false, motivo: 'PRESUPUESTO_AGOTADO' })
+  })
+
+  it('la prueba de conexión no se bloquea por presupuesto', async () => {
+    repo.buscarPorId.mockResolvedValue(conPrecios())
+    repo.consumoMes.mockResolvedValue(gasto(50) as never)
+    fetchMock.mockResolvedValue(okJson({ candidates: [{ content: { parts: [{ text: 'OK' }] } }] }))
+    expect((await iaService.probar(1, 'u1')).ok).toBe(true)
+  })
+
+  it('estado del mes: OK / ALERTA (≥ umbral) / AGOTADO (P-6, P-8)', async () => {
+    repo.buscarPorId.mockResolvedValue(conPrecios())
+    repo.consumoMes.mockResolvedValue(gasto(5) as never)
+    expect((await iaService.obtener(1)).consumoMes).toMatchObject({ porcentaje: 50, estado: 'OK' })
+    repo.consumoMes.mockResolvedValue(gasto(8.5) as never)
+    expect((await iaService.obtener(1)).consumoMes).toMatchObject({ porcentaje: 85, estado: 'ALERTA' })
+    repo.consumoMes.mockResolvedValue(gasto(12) as never)
+    expect((await iaService.obtener(1)).consumoMes).toMatchObject({ porcentaje: 120, estado: 'AGOTADO' })
+  })
+
+  it('presupuesto sin precios → error (P-4)', async () => {
+    await expect(
+      iaService.crear({ nombre: 'G', proveedor: 'GEMINI', modelo: 'm', apiKey: 'AIza12345678', presupuestoMensualUsd: 10 }, 'u1')
+    ).rejects.toMatchObject({ code: 'IA_PRECIOS_REQUERIDOS' })
+    repo.buscarPorId.mockResolvedValue(conPrecios())
+    await expect(iaService.actualizar(1, { precioSalidaUsd: null }, 'u1')).rejects.toMatchObject({ code: 'IA_PRECIOS_REQUERIDOS' })
   })
 })
